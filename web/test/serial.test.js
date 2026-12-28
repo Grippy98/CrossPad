@@ -102,6 +102,77 @@ test("serializes mutations behind a poll, recovers from @E and expects the mode 
   checkClosed(port)
 })
 
+test("bootloader waits for the current poll and exact firmware confirmation, then releases USB", async t => {
+  const port = mockPort(t, (command, p) => {
+    if (command === "@H\n") p.rx(hello)
+    if (command === "B") p.rx("keys: B=bootloader\n@B,OK\nrebooting into bootloader... later\nrebooting into ")
+  })
+  const errors = []
+  const client = await connectUSB(error => errors.push(error))
+  const poll = client.poll(1)
+  const restart = client.bootloader()
+  const later = assert.rejects(client.poll(2), /closed/)
+  await turn()
+  assert.deepEqual(port.writes, ["@H\n", "@T1\n"])
+  port.rx(state)
+  await poll
+  await turn()
+  assert.deepEqual(port.writes, ["@H\n", "@T1\n", "B"])
+  assert.equal(port.closed, 0)
+  port.rx("bootloader...\r\n")
+  port.dispatchEvent(new Event("disconnect"))
+  await restart
+  await later
+  await assert.rejects(client.info(), /closed/)
+  await assert.rejects(client.bootloader(), /closed/)
+  assert.deepEqual(port.writes, ["@H\n", "@T1\n", "B"])
+  assert.deepEqual(errors, [])
+  checkClosed(port)
+})
+
+test("bootloader closes without waiting for USB to disappear", async t => {
+  const port = mockPort(t, (command, p) => p.rx(command === "@H\n" ? hello : "rebooting into bootloader...\n"))
+  const client = await connectUSB(assert.fail)
+  await client.bootloader()
+  checkClosed(port)
+  assert.deepEqual(port.writes, ["@H\n", "B"])
+})
+
+for (const failure of ["timeout", "unplug"]) {
+  test(`bootloader ${failure} without confirmation does not count as success`, async t => {
+    if (failure === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] })
+    const port = mockPort(t, (command, p) => {
+      if (command === "@H\n") p.rx(hello)
+      else if (failure === "unplug") p.eof()
+      else p.rx("rebooting into bootloader...") // incomplete line
+    })
+    const errors = []
+    const client = await connectUSB(error => errors.push(error))
+    const failed = assert.rejects(client.bootloader(), /confirm bootloader/)
+    if (failure === "timeout") {
+      await turn()
+      t.mock.timers.tick(3000)
+    }
+    await failed
+    assert.equal(errors.length, 1)
+    assert.match(errors[0].message, /confirm bootloader/)
+    checkClosed(port)
+  })
+}
+
+test("a device rejection leaves the live connection usable", async t => {
+  const port = mockPort(t, (command, p) => {
+    if (command === "@H\n") p.rx(hello)
+    else if (command === "B") p.rx("@E,Busy\n")
+    else p.rx(state)
+  })
+  const client = await connectUSB(assert.fail)
+  await assert.rejects(client.bootloader(), /Busy/)
+  assert.equal((await client.poll(1)).mask, 5)
+  await client.close()
+  checkClosed(port)
+})
+
 test("invalid arguments cannot send console characters or target a different player", async t => {
   const port = mockPort(t, (_, p) => p.rx(hello))
   const client = await connectUSB(assert.fail)

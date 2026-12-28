@@ -1,13 +1,15 @@
 import React, { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Activity, ArrowLeftRight, ArrowUpRight, ChevronDown, Gamepad2, Info, Layers,
-  Play, Radio, Settings, SlidersHorizontal, Unplug, Usb, X } from 'lucide-react'
+  Cpu, Radio, Settings, SlidersHorizontal, Unplug, Usb, X } from 'lucide-react'
 import { useCrossPad } from './useCrossPad'
 import { labels, names, outputs, physical, ready, assigned, swapAB, same, identity, idle } from './pads'
 import Controller from './Controller'
 import JoyCon from './JoyCon'
 import Pro from './Pro'
+import Firmware from './Firmware'
 import './style.css'
+import './pairing.css'
 
 const github = 'https://github.com/Grippy98/CrossPad'
 const pages = ['Controller test', 'Button mapping', 'Device settings']
@@ -83,9 +85,9 @@ function Canvas({ device: d, mapping, view, setView, selected, choose }) {
   const stats = [s.rssi ? s.rssi + ' dBm' : null, s.rate + ' Hz', battery[s.battery] && 'Battery ' + battery[s.battery]].filter(Boolean)
   const hint = mapping ? 'Select a button on the controller or in the list.' :
     !client ? 'Connect your dongle in USB HID mode' :
-    !live ? 'Pair a controller in Device settings' :
+    !live ? (d.pairSeconds ? 'Waiting for a controller…' : 'Choose Pair controller to add a player') :
     showBoth ? (other ? 'Players ' + player + ' and ' + other.player + ' · Inputs show player ' + player : 'Waiting for the other Joy-Con 2') :
-    client.demo ? 'Simulated inputs · No device connected' : stats.join(' · ')
+    stats.join(' · ')
   return <section className="panel canvas">
     <div className="canvas-head">
       <Gamepad2 aria-hidden="true"/>
@@ -98,7 +100,7 @@ function Canvas({ device: d, mapping, view, setView, selected, choose }) {
       {!live && <Select label="Preview controller" value={view} onChange={setView}
         options={drawingNames.map((name, i) => [i, name])}/>}
       {!mapping && <span className={'live-label dot ' + (live ? 'online' : '')}>
-        {live ? (client.demo ? 'Simulated' : 'Live') : 'Waiting for input'}</span>}
+        {live ? 'Live' : 'Waiting for input'}</span>}
     </div>
     <div className="drawing">
       <div className="hardware">
@@ -190,9 +192,8 @@ function Device({ device: d }) {
       <dl>{[['Firmware', info?.version], ['Connected', info && ready(sample.mask).length],
         ['Saved Xbox', info?.xbox], ['Saved Switch 2', info?.nintendo], ['Bluetooth LE', info && (info.ble ? 'On' : info.mixed ? 'Unavailable' : 'Off')]]
         .map(([title, text]) => <div key={title}><dt>{title}</dt><dd>{text ?? '—'}</dd></div>)}</dl>
-      <button disabled={!info || busy} onClick={d.pair}><Gamepad2/>{sample.pair ? 'Stop pairing (' + sample.pair + 's)' : 'Pair controller'}</button>
-      <p className="note">{!info ? 'Connect CrossPad in USB HID mode using desktop Chrome.' : !sample.pair ? 'Open a 60-second pairing window.' :
-        info.mixed ? 'Hold Pair on Xbox or SYNC on Switch 2 until the lights flash.' : 'Hold Pair on your Xbox controller until its light flashes.'}</p>
+      {!d.pairSeconds && <p className="note">{!info ? 'Connect CrossPad in USB HID mode using desktop Chrome.' :
+        'Choose Pair controller above to start a 60-second pairing window.'}</p>}
     </Panel>
   </div>
 }
@@ -200,12 +201,11 @@ function Device({ device: d }) {
 function App() {
   const [page, setPage] = useState(0)
   const [view, setView] = useState(0)
-  const d = useCrossPad()
-  const demo = d.client?.demo
-  const connected = d.client && !demo
+  const d = useCrossPad(page !== 1)
+  const [firmware, setFirmware] = useState(false)
   function toggle() {
     if (d.client && d.dirty && !window.confirm('Disconnect and discard unsaved assignments?')) return
-    d.connect(false)
+    d.connect()
   }
   const props = {device: d, view, setView}
   return <>
@@ -219,22 +219,38 @@ function App() {
         })}
       </nav>
       <button className="connect" onClick={toggle} disabled={d.busy}>
-        {d.client ? <Unplug/> : <Usb/>}{demo ? 'Exit demo' : connected ? 'Disconnect' : 'Connect USB'}
+        {d.client ? <Unplug/> : <Usb/>}{d.client ? 'Disconnect' : 'Connect USB'}
       </button>
     </div></header>
     <main className="container">
       <div className="title"><h1>{pages[page]}</h1>
-        <div className="session"><span className={'dot ' + (connected ? 'online' : demo ? 'demo' : '')}>
-          {demo ? 'Demo mode' : connected ? 'Connected' : 'Disconnected'}</span>
-          {!d.client && <button onClick={() => d.connect(true)} disabled={d.busy}><Play size={18}/>Try demo</button>}
+        <div className="session"><span className={'dot ' + (d.client ? 'online' : '')}>
+          {d.client ? 'Connected' : 'Disconnected'}</span>
+          <div className="session-actions">
+            <button className="pair-button" disabled={d.busy} onClick={d.pair}
+              aria-describedby={d.pairSeconds ? 'pair-guidance' : undefined}>
+              <Radio size={18} aria-hidden="true"/>{d.pairSeconds ? 'Stop pairing' : 'Pair controller'}
+            </button>
+            <button aria-haspopup="dialog" onClick={() => { d.setMessage(null); setFirmware(true) }}
+              disabled={d.busy}><Cpu size={18}/>Flash firmware</button>
+          </div>
         </div>
       </div>
-      {d.busy && !d.client && <div className="notice" role="status"><Usb size={19}/>
+      {firmware && <Firmware device={d} onDismiss={() => setFirmware(false)}/>}
+      {d.busy && !d.client && !firmware && <div className="notice" role="status"><Usb size={19}/>
         <span>Choose CrossPad in the serial port picker. If no picker appears, open this page in desktop Chrome with CrossPad in USB HID mode.</span>
         <button onClick={d.cancelPicker}>Cancel</button></div>}
       {d.message && <div role="status" className={'notice' + (d.message.error ? ' error' : '')}>
         <Info size={19}/><span>{d.message.text}</span>
         <button aria-label="Dismiss" onClick={() => d.setMessage(null)}><X size={18}/></button></div>}
+      {d.pairSeconds > 0 && <section className="pair-guide" aria-label="Controller pairing">
+        <strong><Radio size={18} aria-hidden="true"/>Pairing <span role="timer" aria-label="Time remaining">{d.pairSeconds}s</span></strong>
+        <p id="pair-guidance" role="status">Hold <b>Pair</b> on your Xbox controller until the Xbox light flashes.{' '}
+          {d.info?.mixed && d.info?.ble ? <>For Joy-Con 2 or Switch 2 Pro, hold <b>SYNC</b> until the player lights cycle. Pair each Joy-Con separately.</> :
+            d.info?.mixed ? 'Bluetooth LE is unavailable. Restart CrossPad to retry.' :
+              'For Switch 2 controllers, enable Mixed in Device settings.'}
+        </p>
+      </section>}
       {page === 0 ? <Test {...props}/> : page === 1 ? <Mapping {...props}/> : <Device {...props}/>}
     </main>
     <footer><div className="container">

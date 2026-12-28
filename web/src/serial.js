@@ -2,6 +2,8 @@ const filter = { usbVendorId: 0x303a, usbProductId: 0x4010 }
 const upgrade = "No compatible CrossPad response. Select HID mode and update the dongle firmware."
 const lost = "Lost contact with CrossPad. Reconnect the dongle and try again."
 const closed = "The CrossPad connection is closed."
+const bootReply = "rebooting into bootloader..."
+const bootFailed = "CrossPad did not confirm bootloader mode. Reconnect in USB HID mode and try again."
 
 function index(value, low, high) {
   if (!Number.isInteger(value) || value < low || value > high) {
@@ -49,7 +51,7 @@ export function closeOnExit(target, release) {
   }
 }
 
-export async function connectUSB(onDisconnect, signal) {
+export async function choosePort(usbFilter, signal, cancelledMessage) {
   const serial = globalThis.navigator?.serial
   if (!serial) throw new Error("Web Serial requires a supported browser such as desktop Chrome or Edge on HTTPS or localhost.")
   let port
@@ -57,7 +59,7 @@ export async function connectUSB(onDisconnect, signal) {
     // Web Serial's picker has no AbortSignal of its own. If an embedded
     // browser never shows it, allow cancellation without opening a late port.
     signal?.throwIfAborted()
-    const choice = serial.requestPort({ filters: [filter] })
+    const choice = serial.requestPort({ filters: [usbFilter] })
     if (signal) {
       let cancel
       try {
@@ -69,9 +71,15 @@ export async function connectUSB(onDisconnect, signal) {
       } finally { signal.removeEventListener("abort", cancel) }
     } else port = await choice
   } catch (error) {
-    if (error.name === "NotFoundError") throw new Error("No port selected. Choose CrossPad in HID mode to connect.")
+    if (error.name === "NotFoundError") throw new Error(cancelledMessage)
     throw error
   }
+  signal?.throwIfAborted()
+  return port
+}
+
+export async function connectUSB(onDisconnect, signal) {
+  const port = await choosePort(filter, signal, "No port selected. Choose CrossPad in HID mode to connect.")
   try {
     await port.open({ baudRate: 115200 })
   } catch {
@@ -83,7 +91,8 @@ export async function connectUSB(onDisconnect, signal) {
   let restarting = false
   let queue = Promise.resolve()
   const encoder = new TextEncoder()
-  const disconnected = () => shutdown(new Error(lost))
+  // Let an already delivered final line reach readLines before handling detach.
+  const disconnected = () => queueMicrotask(() => shutdown(new Error(pending?.boot ? bootFailed : lost)))
   const cancelled = () => shutdown()
 
   function shutdown(error) {
@@ -114,8 +123,10 @@ export async function connectUSB(onDisconnect, signal) {
         if (tail.length > 1024) tail = "…" // discard oversized console lines
         for (const raw of lines) {
           const line = raw.replace(/\r$/, "")
-          if (!pending || !(line.startsWith(pending.prefix) || line.startsWith("@E,"))) continue
-          if (line === "@S,OK") restarting = true
+          if (!pending) continue
+          const matches = pending.boot ? line === bootReply : line.startsWith(pending.prefix)
+          if (!matches && !line.startsWith("@E,")) continue
+          if (line === "@S,OK" || line === bootReply) restarting = true
           pending.resolve(line)
           pending = null
         }
@@ -128,19 +139,23 @@ export async function connectUSB(onDisconnect, signal) {
   // a late response can never be mistaken for a subsequent poll or write.
   async function exchange(command, parse) {
     if (closing) throw new Error(closed)
+    // The firmware's single-byte boot shortcut is only available after @H.
+    const boot = command === "B"
+    if (boot && !verified) throw new Error(upgrade)
+    const failureMessage = !verified ? upgrade : boot ? bootFailed : lost
     let timer
     let line
     try {
       line = await new Promise((resolve, reject) => {
         const reply = new Promise(received => {
-          pending = { prefix: command.slice(0, 2) + ",", resolve: received, reject }
+          pending = { boot, prefix: command.slice(0, 2) + ",", resolve: received, reject }
         })
-        timer = setTimeout(() => reject(new Error(verified ? lost : upgrade)), 2000)
-        const sent = writer.write(encoder.encode(command + "\n"))
+        timer = setTimeout(() => reject(new Error(failureMessage)), 2000)
+        const sent = writer.write(encoder.encode(boot ? command : command + "\n"))
         Promise.all([reply, sent]).then(([response]) => resolve(response), reject)
       })
     } catch (error) {
-      const failure = new Error(!verified ? upgrade : closing ? error.message : lost)
+      const failure = new Error(closing ? error.message : failureMessage)
       await shutdown(failure)
       throw failure
     } finally {
@@ -150,7 +165,7 @@ export async function connectUSB(onDisconnect, signal) {
     if (line.startsWith("@E,")) throw new Error(verified ? line.slice(3) || "CrossPad rejected the command." : upgrade)
     try {
       if (parse) return parse(line.split(","))
-      if (line !== command.slice(0, 2) + ",OK") throw new Error(lost)
+      if (line !== (boot ? bootReply : command.slice(0, 2) + ",OK")) throw new Error(lost)
       if (restarting) await shutdown()
     } catch {
       const failure = new Error(verified ? lost : upgrade)
@@ -211,6 +226,10 @@ export async function connectUSB(onDisconnect, signal) {
     async modes(mixed, output) {
       if (typeof mixed !== "boolean") throw new TypeError("Expected a mixed input switch.")
       return request("@S" + Number(mixed) + index(output, 0, 2))
+    },
+    async bootloader() {
+      hello = null
+      return request("B")
     },
   }
 }

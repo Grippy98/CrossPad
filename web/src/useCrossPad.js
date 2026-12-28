@@ -1,8 +1,8 @@
 import { useState, useRef, useEffect } from 'react'
 import { closeOnExit, connectUSB } from './serial'
-import { demoDevice, idle, identity, ready, outputs, same } from './pads'
+import { idle, identity, ready, outputs, same, startPairing, joinedPlayers, playerName } from './pads'
 
-export function useCrossPad() {
+export function useCrossPad(autoSelect = true) {
   const [client, setClient] = useState(null)
   const [busy, setBusy] = useState(false)
   const [info, setInfo] = useState(null)
@@ -16,13 +16,16 @@ export function useCrossPad() {
   const [motor, setMotor] = useState(-1)
   const [message, setMessage] = useState(null)
   const current = useRef(null)
+  const acting = useRef(false)
   const motorTimer = useRef()
   const picker = useRef(null)
+  const pairing = useRef(null)
   const notify = (text, error = false) => setMessage({ text, error })
   const dirty = !same(map, info?.map ?? identity)
 
   function clear() {
     current.current = null
+    pairing.current = null
     clearTimeout(motorTimer.current)
     setClient(null)
     setMotor(-1)
@@ -37,22 +40,27 @@ export function useCrossPad() {
   }
 
   async function act(fn) {
-    if (busy) return
+    if (busy || acting.current) return false
+    acting.current = true
     setBusy(true)
     setMessage(null)
-    try { await fn() }
-    catch (error) { if (error.name !== 'AbortError') notify(error.message, true) }
-    finally { picker.current = null; setBusy(false) }
+    try { return await fn() }
+    catch (error) {
+      if (error.name !== 'AbortError') notify(error.message, true)
+      return false
+    }
+    finally { picker.current = null; acting.current = false; setBusy(false) }
   }
-  function connect(demo = false) {
+  function connect(pairOnConnect = false) {
     return act(async () => {
       if (client) {
+        if (pairOnConnect) return
         clear()
         await client.close()
         return
       }
       picker.current = new AbortController()
-      const device = demo ? demoDevice() : await connectUSB(error => {
+      const device = await connectUSB(error => {
         if (current.current === device) {
           clear()
           notify(error.message, true)
@@ -72,17 +80,64 @@ export function useCrossPad() {
         await device.close()
         throw error
       }
+      if (pairOnConnect) await openPairing(device)
+    })
+  }
+
+  async function openPairing(device) {
+    const attempt = await startPairing(device, player)
+    if (device === current.current) pairing.current = attempt
+  }
+
+  function pair() {
+    if (!client) return connect(true)
+    return act(async () => {
+      if (!sample.pair) return openPairing(client)
+      await client.pair(false)
+      pairing.current = null
     })
   }
 
   useEffect(() => {
-    if (!client) return
+    if (!client || busy) return
     let stopped = false, timer, counterpart, lastRefresh = 0, lastMask
+    const inactive = () => stopped || current.current !== client || acting.current
     async function read() {
-      if (stopped || current.current !== client) return
+      if (inactive()) return
       try {
         const state = await client.poll(player)
-        if (stopped) return
+        if (inactive()) return
+        // A physical BOOT press can open the same window as the web button.
+        if (state.pair && !pairing.current) pairing.current = { mask: state.mask }
+        const attempt = pairing.current
+        if (attempt) {
+          // Xbox-only firmware closes its window just before input is ready.
+          if (state.pair) attempt.until = 0
+          else if (!attempt.until) attempt.until = Date.now() + 5000
+          const joined = []
+          for (const id of joinedPlayers(attempt.mask, state.mask)) {
+            const next = id === player ? state : await client.poll(id)
+            if (inactive()) return
+            if (next.kind >= 0) joined.push(next)
+          }
+          attempt.mask = state.mask
+          if (joined.length) {
+            notify(joined.map(p => playerName(p) + ' connected.').join(' '))
+            attempt.connected = true
+            const latest = joined.at(-1)
+            if (autoSelect && latest.player !== player) {
+              setPaired(false)
+              setOther(null)
+              setSample(latest)
+              setPlayer(latest.player)
+              return
+            }
+          }
+          if (attempt.until && Date.now() >= attempt.until) {
+            pairing.current = null
+            if (!attempt.connected) notify('Pairing ended. No new controller connected.')
+          }
+        }
         const available = ready(state.mask)
         if (state.kind < 0 && available.length) {
           setPlayer(available[0])
@@ -97,7 +152,7 @@ export function useCrossPad() {
             for (const id of available) {
               if (id === player) continue
               const next = await client.poll(id)
-              if (stopped) return
+              if (inactive()) return
               if (next.kind === wanted) { partner = next; break }
             }
             counterpart = partner?.player ?? -1
@@ -107,19 +162,19 @@ export function useCrossPad() {
             else counterpart = null
           }
         }
-        if (stopped) return
+        if (inactive()) return
         setSample(state)
         setOther(partner)
         if (lastMask !== state.mask || Date.now() - lastRefresh > 3500) {
           const latest = await client.info()
-          if (stopped) return
+          if (inactive()) return
           setInfo(latest)
           lastRefresh = Date.now()
         }
         lastMask = state.mask
         timer = setTimeout(read, document.hidden ? 400 : 32)
       } catch (error) {
-        if (stopped || client !== current.current) return
+        if (inactive()) return
         clear()
         notify(error.message, true)
         await client.close()
@@ -127,7 +182,7 @@ export function useCrossPad() {
     }
     read()
     return () => { stopped = true; clearTimeout(timer) }
-  }, [client, player, paired])
+  }, [client, player, paired, busy, autoSelect])
 
   useEffect(() => closeOnExit(window, () => {
     picker.current?.abort()
@@ -145,17 +200,13 @@ export function useCrossPad() {
       if (client !== current.current) return
       if (!same(result.map, map)) throw new Error('Mapping readback failed. Reconnect to check your saved layout.')
       setInfo(result)
-      notify(client.demo ? 'Demo layout updated. Nothing was written to a device.' : 'Mapping saved and verified on CrossPad.')
+      notify('Mapping saved and verified on CrossPad.')
     })
   }
 
   function apply() {
     return act(async () => {
       const summary = (mixed ? 'Mixed' : 'Xbox only') + ' input and ' + outputs[output] + ' output'
-      if (client.demo) {
-        notify('Demo preview of ' + summary + '. No hardware changed.')
-        return
-      }
       if (!window.confirm('Restart CrossPad with ' + summary + '? USB will disconnect.' +
         (output ? ' Use BOOT to return to USB HID before reconnecting.' : '') +
         (dirty ? ' Your unsaved mapping will be discarded.' : ''))) return
@@ -163,6 +214,16 @@ export function useCrossPad() {
       clear()
       notify('CrossPad is restarting with ' + summary + '. ' +
         (output ? 'To configure again, tap BOOT while the screen is lit until USB HID appears.' : 'Choose Connect USB after the restart.'))
+    })
+  }
+
+  function bootloader() {
+    return act(async () => {
+      if (!client || client !== current.current) throw new Error('Connect CrossPad in USB HID mode first.')
+      if (dirty && !window.confirm('Discard your unsaved button mapping and restart CrossPad in bootloader mode?')) return false
+      await client.bootloader()
+      clear()
+      return true
     })
   }
 
@@ -175,8 +236,7 @@ export function useCrossPad() {
       motorTimer.current = setTimeout(() => setMotor(-1), 550)
     })
   }
-  const pair = () => act(() => client.pair(!sample.pair))
-  return { client, info, busy, connect, cancelPicker: () => picker.current?.abort(), message, setMessage, apply, save, pulse, pair,
+  return { client, info, busy, connect, cancelPicker: () => picker.current?.abort(), message, setMessage, apply, bootloader, save, pulse, pair,
     mixed, setMixed, output, setOutput, map, setMap, dirty, player, setPlayer, paired, setPaired,
-    sample: sample.player === player ? sample : idle, other, motor }
+    sample: sample.player === player ? sample : idle, pairSeconds: sample.pair, other, motor }
 }
