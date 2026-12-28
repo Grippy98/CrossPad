@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { connectUSB } from './serial'
+import { closeOnExit, connectUSB } from './serial'
 import { demoDevice, idle, identity, ready, outputs, same } from './pads'
 
 export function useCrossPad() {
@@ -79,6 +79,7 @@ export function useCrossPad() {
     if (!client) return
     let stopped = false, timer, counterpart, lastRefresh = 0, lastMask
     async function read() {
+      if (stopped || current.current !== client) return
       try {
         const state = await client.poll(player)
         if (stopped) return
@@ -128,14 +129,14 @@ export function useCrossPad() {
     return () => { stopped = true; clearTimeout(timer) }
   }, [client, player, paired])
 
-  useEffect(() => {
-    const handle = () => {
-      const device = current.current
-      if (device) { clear(); device.close() }
+  useEffect(() => closeOnExit(window, () => {
+    picker.current?.abort()
+    const device = current.current
+    if (device) {
+      clear()
+      void device.close()
     }
-    window.addEventListener('pagehide', handle)
-    return () => window.removeEventListener('pagehide', handle)
-  }, [])
+  }), [])
 
   function save() {
     return act(async () => {

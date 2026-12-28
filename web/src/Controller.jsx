@@ -27,6 +27,7 @@ const rightGrip = rightSeam + ' L 779 822 H 872 V 526 Z'
 const rim = `M 201 816 C 216 815 231 772 296 707 C 322 681 336 669 366 669
   H 624 C 656 669 669 682 696 707 C 751 765 773 812 786 816
   L 765 824 L 625 702 H 361 L 230 824 Z`
+const trigger = 'M281 318 C282 291 287 274 303 269 C319 264 341 261 355 262 Q370 263 373 277 L378 302 Q321 300 281 318 Z'
 const shoulder = 'M 269 365 C 281 326 289 320 313 315 C 331 311 350 309 364 309 C 382 309 388 319 400 336 Q 322 340 269 365 Z'
 
 const letters = [
@@ -89,7 +90,7 @@ const Fills = memo(function Fills({ id }) {
         <path d="M1 1h1v1H1z" fill="white" opacity=".13" />
       </pattern>
       <clipPath id={id + 'bodyClip'}><path d={shell} /></clipPath>
-      <clipPath id={id + 'shoulderClip'}><path d={shoulder} /></clipPath>
+      <clipPath id={id + 'triggerClip'}><path d={trigger} /></clipPath>
     </defs>
   )
 })
@@ -121,20 +122,31 @@ export default function Controller({
     const squeeze = bounded(triggers?.[side], 0)
     const amount = motor === 2 + side ? 1 : squeeze
     return (
-      <g {...control(i)}>
-        <g transform={side ? 'translate(1000 0) scale(-1 1)' : undefined}>
-          <path d={shoulder} fill={paint(lit(i) ? 'shoulderPress' : 'shoulder')} stroke="#090909" strokeWidth="2.6" />
-          <path d="M276 350 Q284 325 309 319 Q338 312 364 312 Q379 312 387 324" fill="none" stroke="#fff" strokeOpacity=".23" strokeWidth="1.5" />
-          {amount > 0 && (
-            <g clipPath={paint('shoulderClip')}>
-              <rect x="268" y="308" width="134" height={4 + 48 * amount} fill={orange} />
-            </g>
-          )}
+      <g fontFamily="Arial, Helvetica, sans-serif" fontSize="22" fontWeight="900"
+          stroke="white" strokeWidth=".5" textAnchor="middle" fill="white">
+        <g pointerEvents="none" aria-label={side ? 'Right trigger' : 'Left trigger'}>
+          <g transform={side ? 'translate(1000 0) scale(-1 1)' : undefined}>
+            <path d={trigger} fill={paint('shoulder')} stroke="#161619" strokeWidth="2.6" />
+            <path d="M286 300 Q290 277 306 273 Q329 266 353 266 Q366 266 369 279"
+              fill="none" stroke="#fff" strokeOpacity=".32" strokeWidth="1.5" />
+            {amount > 0 && <g clipPath={paint('triggerClip')} stroke="none">
+              <rect x="280" y="260" width="101" height="61" fill={orange} opacity=".38" />
+              <rect x="280" y={307 - 47 * amount} width="101" height="60" fill={orange} />
+            </g>}
+          </g>
+          <text x={side ? 670 : 330} y="292" transform={side ? 'rotate(5 670 292)' : 'rotate(-5 330 292)'}>
+            {side ? 'RT' : 'LT'}
+          </text>
         </g>
-        <text x={side ? 666 : 336} y="336" transform={side ? 'rotate(3 666 336)' : 'rotate(-3 336 336)'}
-          fontFamily="Arial, Helvetica, sans-serif" fontSize="21" fontWeight="900" stroke="white" strokeWidth=".55" textAnchor="middle" fill="white">
-          {side ? 'RB' : 'LB'}
-        </text>
+        <g {...control(i)}>
+          <g transform={side ? 'translate(1000 0) scale(-1 1)' : undefined}>
+            <path d={shoulder} fill={paint(lit(i) ? 'shoulderPress' : 'shoulder')} stroke="#090909" strokeWidth="2.6" />
+            <path d="M276 350 Q284 325 309 319 Q338 312 364 312 Q379 312 387 324" fill="none" stroke="#fff" strokeOpacity=".23" strokeWidth="1.5" />
+          </g>
+          <text x={side ? 666 : 336} y="336" transform={side ? 'rotate(3 666 336)' : 'rotate(-3 336 336)'}>
+            {side ? 'RB' : 'LB'}
+          </text>
+        </g>
       </g>
     )
   }
@@ -186,7 +198,7 @@ export default function Controller({
   }
 
   return (
-    <svg className="controller" viewBox="136 306 720 514" xmlns="http://www.w3.org/2000/svg"
+    <svg className="controller" viewBox="136 255 720 565" xmlns="http://www.w3.org/2000/svg"
       role={onSelect ? 'group' : 'img'} aria-label={onSelect ? 'Select a gamepad button' : 'Gamepad input display'}
       style={{ userSelect: 'none' }}>
       <Fills id={id} />

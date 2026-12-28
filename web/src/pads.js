@@ -29,9 +29,12 @@ export function demoDevice() {
       const kind = player - 1
       const t = performance.now() / 1000 + kind
       const buttons = [0, 1, 2, 3, 4, 5, 8]
+      const phase = Math.sin(t * 1.4)
+      // Show that either side can register a bumper and trigger at once.
+      const shoulders = phase > .8 ? 16 : phase < -.8 ? 32 : 0
       return {
         mask: 15, player, kind, pair: Math.max(0, Math.ceil((until - Date.now()) / 1000)),
-        rate: 120, battery: 3, rssi: -52, buttons: 1 << buttons[Math.floor(t * 1.4) % buttons.length],
+        rate: 120, battery: 3, rssi: -52, buttons: shoulders | (1 << buttons[Math.floor(t * 1.4) % buttons.length]),
         axes: [Math.cos(t * 2) * .78, Math.sin(t * 2) * .78,
           kind < 2 ? Math.cos(t * 1.6) * .5 : 0, kind < 2 ? Math.sin(t * 1.6) * .5 : 0],
         triggers: [Math.max(0, Math.sin(t * 1.4)), Math.max(0, -Math.sin(t * 1.4))].map(v => kind ? Math.round(v) : v),

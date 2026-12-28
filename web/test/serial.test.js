@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { setImmediate as turn } from "node:timers/promises"
-import { connectUSB } from "../src/serial.js"
+import { closeOnExit, connectUSB } from "../src/serial.js"
 
 const hello = "@H,1,0.2.0-beta.1,1,1,2,0,4,ABCDEFGHIJKLMNOP\n"
 const state = "@T,1,5,32,0,-61,3,128,17,1,-2,3,4,200,0\n"
@@ -203,3 +203,44 @@ test("cancelling an unresponsive picker never opens the late selection", async t
   assert.equal(port.options, undefined)
   assert.deepEqual(port.writes, [])
 })
+
+test("window close initiates port release immediately even with a pending read and queued writes", async t => {
+  const port = mockPort(t, (command, p) => { if (command === "@H\n") p.rx(hello) })
+  let finish
+  port.readable = new ReadableStream({
+    start(controller) { port.rx = data => controller.enqueue(new TextEncoder().encode(data)) },
+    cancel() { return new Promise(resolve => { finish = resolve }) },
+  })
+  const client = await connectUSB(assert.fail)
+  const page = new EventTarget()
+  const unmount = closeOnExit(page, () => client.close())
+  page.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(port.closed, 0)
+  const pending = Promise.all([assert.rejects(client.poll(1)), assert.rejects(client.pair(true))])
+  await turn()
+  page.dispatchEvent(new Event('pagehide'))
+  checkClosed(port)
+  finish()
+  await pending
+  unmount()
+  assert.deepEqual(port.writes, ["@H\n", "@T1\n"])
+  checkClosed(port)
+})
+
+for (const step of ['opening', 'handshake']) {
+  test('window close cancels connection during ' + step, async t => {
+    const port = mockPort(t)
+    let finish
+    if (step === 'opening') port.open = () => new Promise(resolve => { finish = resolve })
+    const page = new EventTarget()
+    const picker = new AbortController()
+    const unmount = closeOnExit(page, () => picker.abort())
+    const connection = assert.rejects(connectUSB(assert.fail, picker.signal), { name: 'AbortError' })
+    await turn()
+    page.dispatchEvent(new Event('pagehide'))
+    finish?.()
+    await connection
+    unmount()
+    checkClosed(port)
+  })
+}

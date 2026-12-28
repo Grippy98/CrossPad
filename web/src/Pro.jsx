@@ -18,8 +18,8 @@ const panelCurve = ` C859 363 850 439 762 549
   C252 595.5 238 582 213 549 C125 439 116 363 144 252`
 const panel = upperEdge + panelCurve + ' Z'
 const underside = 'M163 793 C221 748 234 622 284 619 H691 C741 622 754 748 812 793'
-const shoulder = 'M144 253 C164 200 228 177 308 176 C325 175 333 182 365 196 C252 201 192 217 144 253 Z'
-const shoulderTop = 'M149 245 C173 199 232 180 307 179 C325 178 345 191 361 197'
+const shoulder = 'M144 253 C164 186 228 159 308 160 C325 160 342 169 365 196 C252 201 192 217 144 253 Z'
+const shoulderTop = 'M149 245 C173 188 232 162 307 163 Q336 164 357 191'
 const cross = `M-14 -66 H14 Q20 -66 20 -60 V-24 Q20 -20 24 -20
   H60 Q66 -20 66 -14 V14 Q66 20 60 20 H24 Q20 20 20 24
   V60 Q20 66 14 66 H-14 Q-20 66 -20 60 V24 Q-20 20 -24 20
@@ -103,7 +103,6 @@ const Finish = memo(function Finish({ id }) {
     </pattern>
     <clipPath id={id + 'handles'}><path d={handles} /></clipPath>
     <clipPath id={id + 'panel'}><path d={panel} /></clipPath>
-    <clipPath id={id + 'shoulderClip'}><path d={shoulder} /></clipPath>
   </defs>
 })
 
@@ -167,11 +166,21 @@ export default function Pro({ buttons = 0, axes = [], triggers = [], motor = -1,
 
   const bumper = side => {
     const amount = motor === 2 + side ? 1 : Math.max(0, clamp(triggers?.[side]))
-    return <g transform={side ? mirror : undefined} {...control(4 + side)}>
-      <path d={shoulder} fill={fill(lit(4 + side) ? 'pressed' : 'shoulder')} stroke="#84888a" strokeWidth="1.2" />
-      <path d={shoulderTop} fill="none" stroke="white" strokeWidth="1.6" opacity=".45" />
-      {amount > 0 && <path d={shoulderTop} fill="none" stroke={lit(4 + side) ? '#ffba81' : orange}
-        strokeWidth={4 + 16 * amount} clipPath={fill('shoulderClip')} />}
+    const held = lit(4 + side)
+    const x = side ? 716 : 259
+    return <g fontFamily="Arial, sans-serif" fontSize="26" fontWeight="700" textAnchor="middle">
+      <g pointerEvents="none">
+        <path transform={side ? mirror : undefined} d="M187 177 Q194 125 219 115 Q249 104 286 103 Q305 103 312 118 L323 152 Q246 147 187 177 Z"
+          fill={fill(amount ? 'pressed' : 'button')} stroke="#121314" strokeWidth="2.4" />
+        <text x={x} y="140" fill="white" transform={'rotate(' + (side ? 6 : -6) + ' ' + x + ' 140)'}>{side ? 'ZR' : 'ZL'}</text>
+      </g>
+      <g {...control(4 + side)}>
+        <g transform={side ? mirror : undefined}>
+          <path d={shoulder} fill={fill(held ? 'pressed' : 'shoulder')} stroke="#84888a" strokeWidth="1.2" />
+          <path d={shoulderTop} fill="none" stroke="white" strokeWidth="1.6" opacity=".45" />
+        </g>
+        <text x={x} y="194" transform={'rotate(' + (side ? 9 : -9) + ' ' + x + ' 194)'} fill={held ? 'white' : '#292b2f'}>{side ? 'R' : 'L'}</text>
+      </g>
     </g>
   }
 
@@ -231,7 +240,7 @@ export default function Pro({ buttons = 0, axes = [], triggers = [], motor = -1,
     </g>
   }
 
-  return <svg className="controller" viewBox="44 172 887 632" xmlns="http://www.w3.org/2000/svg"
+  return <svg className="controller" viewBox="44 96 887 708" xmlns="http://www.w3.org/2000/svg"
     role={onSelect ? 'group' : 'img'} aria-label={onSelect ? 'Select a Switch 2 Pro Controller button' : 'Switch 2 Pro Controller inputs'}
     style={{ userSelect: 'none' }}>
     <Finish id={id} />

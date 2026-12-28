@@ -87,10 +87,12 @@ h2 svg, .canvas-head > svg { width: 26px; height: 26px }
 .plot::before, .plot::after { height: 100%; width: 1px; background: #91949c }
 .plot::after { height: 1px; width: 100% }
 .plot i { width: 10px; height: 10px; background: var(--accent); border-radius: 50%; z-index: 1; border: 1px solid white }
-.coords { display: flex; justify-content: space-between; width: 100%; padding: 0 9%; font: 14px var(--mono); white-space: nowrap }
+.coords { display: flex; justify-content: space-between; width: 100%; padding: 0 6%; gap: 5px; font: 14px var(--mono); white-space: nowrap }
 .triggers, .buttons { border-top: 1px solid var(--rule); padding: clamp(13px,2vh,20px) 2px 22px }
 h3 { font-weight: 690; font-size: 18px; letter-spacing: -.025em }
-.triggers > div { display: grid; align-items: center; grid-template-columns: 30px 1fr 44px; gap: 12px; margin-top: 15px }
+.triggers > div { display: grid; align-items: center; grid-template-columns: 44px 44px 1fr 45px; gap: 10px; margin-top: 11px }
+.triggers b { padding: 5px 0; border-radius: 6px; border: 1px solid var(--edge); background: #f8f8f9; text-align: center; font-size: 14px }
+.triggers b.held { color: white; background: #d64107; border-color: #d64107 }
 .triggers span { text-align: right; font-variant-numeric: tabular-nums }
 meter { width: 100%; height: 12px; border: none; background: none; appearance: none }
 meter::-webkit-meter-bar { height: 12px; background: #e6e7e9; border: 1px solid #c7c9cd; border-radius: 12px }
@@ -169,7 +171,7 @@ dd { text-align: right }
   .drawing { padding-inline: 10px }
   .controller { width: 83%; max-height: 360px }
   .hardware { padding-top: 22px }
-  .coords { max-width: 166px }
+  .coords { max-width: 180px; padding-inline: 12px }
   .bar { flex-wrap: wrap }
   .bar h2 { border: none; width: 100%; padding: 0; height: 27px; margin-bottom: 4px }
   .map-bar span { text-align: center }
@@ -198,7 +200,7 @@ dd { text-align: right }
   .live { font-size: 14px }
   .panel:not(.bar) > h2 { min-height: 45px; font-size: 18px; gap: 10px }
   .panel > h2 svg { width: 22px }
-  .coords { font-size: 12px; padding: 0 5% }
+  .coords { font-size: clamp(10px, 3.1vw, 12px); padding: 0 4% }
   .sticks { padding-block: 13px }
   .stick { gap: 10px }
   .plot { width: 88px }

@@ -39,6 +39,16 @@ function parseState(fields, player) {
   }
 }
 
+// pagehide covers tab/window close and navigation, including the back/forward
+// cache. Switching tabs or minimizing a window must not cancel gameplay.
+export function closeOnExit(target, release) {
+  target.addEventListener('pagehide', release)
+  return () => {
+    target.removeEventListener('pagehide', release)
+    release()
+  }
+}
+
 export async function connectUSB(onDisconnect, signal) {
   const serial = globalThis.navigator?.serial
   if (!serial) throw new Error("Web Serial requires a supported browser such as desktop Chrome or Edge on HTTPS or localhost.")
@@ -46,9 +56,9 @@ export async function connectUSB(onDisconnect, signal) {
   try {
     // Web Serial's picker has no AbortSignal of its own. If an embedded
     // browser never shows it, allow cancellation without opening a late port.
+    signal?.throwIfAborted()
     const choice = serial.requestPort({ filters: [filter] })
     if (signal) {
-      signal.throwIfAborted()
       let cancel
       try {
         const cancelled = new Promise((_, reject) => {
@@ -74,18 +84,21 @@ export async function connectUSB(onDisconnect, signal) {
   let queue = Promise.resolve()
   const encoder = new TextEncoder()
   const disconnected = () => shutdown(new Error(lost))
+  const cancelled = () => shutdown()
 
   function shutdown(error) {
     if (closing) return closing
     port.removeEventListener("disconnect", disconnected)
+    signal?.removeEventListener("abort", cancelled)
     pending?.reject(error || new Error(closed))
-    closing = (async () => {
-      try { await reader?.cancel() } catch { /* already disconnected */ }
-      reader?.releaseLock()
-      writer?.releaseLock()
-      try { await port.close() } catch { /* already disconnected */ }
+    // Initiate close in this event turn, even when the underlying USB read
+    // takes time to cancel. A closing document may not run another turn.
+    const stopped = reader?.cancel()
+    reader?.releaseLock()
+    writer?.releaseLock()
+    closing = Promise.allSettled([stopped, port.close()]).then(() => {
       if (error && verified && !restarting) onDisconnect?.(error)
-    })()
+    })
     return closing
   }
 
@@ -153,16 +166,20 @@ export async function connectUSB(onDisconnect, signal) {
   }
 
   try {
+    signal?.throwIfAborted()
+    signal?.addEventListener("abort", cancelled, { once: true })
     reader = port.readable.getReader()
     writer = port.writable.getWriter()
     port.addEventListener("disconnect", disconnected)
     readLines()
     // This is the only command safe to send to a legacy serial console.
     hello = await request("@H", parseInfo)
+    signal?.throwIfAborted()
     if (closing) throw new Error(lost)
     verified = true
   } catch (error) {
     await shutdown()
+    signal?.throwIfAborted()
     throw error
   }
 

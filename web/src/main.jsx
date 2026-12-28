@@ -33,6 +33,7 @@ function Stick({ title, x, y }) {
 
 function Live({ sample, kind, map }) {
   const [x, y, u, v] = sample.axes
+  const pairs = [['LB', 'LT', 'RB', 'RT'], ['L', 'ZL', 'R', 'ZR'], ['SL', 'L', 'SR', 'ZL'], ['SL', 'R', 'SR', 'ZR']][kind]
   const buttons = labels.filter((_, i) => sample.buttons & (1 << i))
   const active = assigned(sample.buttons, map)
   const displayed = labels.filter((_, i) => active & (1 << i))
@@ -40,10 +41,17 @@ function Live({ sample, kind, map }) {
     <div className="readings">
       <div className="sticks"><Stick title="Left stick" x={x} y={y}/>
         <Stick title="Right stick" x={u} y={v}/></div>
-      <div className="triggers"><h3>Triggers</h3>
-        {sample.triggers.map((v, i) => <div key={i}><b>{['LT','RT'][i]}</b>
-          <meter min="0" max="1" value={v} aria-label={['Left trigger', 'Right trigger'][i]}/>
-          <span>{Math.round(v*100)}%</span></div>)}
+      <div className="triggers"><h3>Bumpers and triggers</h3>
+        {sample.triggers.map((v, i) => {
+          const held = Boolean(sample.buttons & (1 << (4+i)))
+          const [bumper, trigger] = pairs.slice(2*i, 2*i+2)
+          return <div key={i}>
+            <b className={held ? 'held' : ''} aria-label={bumper + (held ? ' pressed' : ' released')}>{bumper}</b>
+            <b className={v > 0 ? 'held' : ''}>{trigger}</b>
+            <meter min="0" max="1" value={v} aria-label={trigger + ' pressure'}/>
+            <span>{Math.round(v*100)}%</span>
+          </div>
+        })}
       </div>
       <div className="buttons"><h3>Buttons</h3><div className="pressed">
         {!buttons.length ? 'No buttons pressed' : <>
