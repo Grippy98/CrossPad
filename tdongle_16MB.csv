@@ -1,0 +1,8 @@
+# USB modes share NVS. The bootloader remembers the selected app in otadata.
+# Name,    Type, SubType, Offset,   Size
+nvs,       data, nvs,     0x9000,   0x5000
+otadata,   data, ota,     0xe000,   0x2000
+hid,       app,  ota_0,   0x10000,  0x300000
+xinput,    app,  ota_1,   0x310000, 0x300000
+switch2,   app,  ota_2,   0x610000, 0x300000
+coredump,  data, coredump,0xff0000, 0x10000

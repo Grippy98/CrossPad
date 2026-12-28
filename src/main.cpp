@@ -20,6 +20,7 @@
 #include "evlog.h"
 #include "dlog.h"
 #include "ble.h"
+#include "nintendo.h"
 #if HAS_SCREEN
 #include "updater.h"
 static bool updMode = false;     // update mode: Xbox radio and USB are off; the board downloads a new version
@@ -71,6 +72,11 @@ static void status() {
   { char pb[96]; power_report(pb, sizeof(pb)); USBSerial.printf("power: %s\n", pb); }
 #endif
   USBSerial.printf("last reset: %s (crash count %lu, last loop step before it: %u)\n", boot_reason(), (unsigned long)boot_crash_count(), boot_prev_mark());
+#ifdef TDONGLE_S3
+  USBSerial.printf("input=%s ble=%d savedNS2=%u bleDrops=%lu freeHeap=%lu\n",
+      nintendo_mixed() ? "mixed" : "xbox", nintendo_enabled(), nintendo_count(),
+      (unsigned long)nintendo_drops(), (unsigned long)ESP.getFreeHeap());
+#endif
   USBSerial.printf("radio: tx power %d (%.1f dBm), filter=%d\n", radio_tx_power(), radio_tx_power() / 4.0f, radio_filter());
   USBSerial.printf("usb mounted=%d suspended=%d slots=%d reports=%lu rumbleMsgs=%lu\n", hid_mounted(), hid_suspended(), hid_slots(), (unsigned long)hid_reports_sent(), (unsigned long)hid_rumble_msgs());
   USBSerial.printf("== ch%u %s pairing=%d known=%d | rx=%lu toMe=%lu dup=%lu qdrop=%lu txerr=%lu\n", radio_channel(),
@@ -79,6 +85,15 @@ static void status() {
   for (int i = 0; i < MAX_PADS; i++) {
     const Pad &p = gip_pad(i);
     if (p.stage == PAD_FREE) continue;
+#ifdef TDONGLE_S3
+    if (p.nintendo) {
+      USBSerial.printf("  pad%d stage=%d rssi=%d in=%lu Switch2 pid=%04x battery=%d\n", i, p.stage,
+                       p.rssi, (unsigned long)p.inputCount, p.pid, p.battKnown ? p.battLevel : -1);
+      continue;
+    }
+#endif
+    USBSerial.printf("  motor%d active=%d play=%lu stop=%lu txErrors=%lu\n", i, gip_rumbling(i),
+                     (unsigned long)p.motorPackets, (unsigned long)p.motorStops, (unsigned long)p.motorTxErrors);
     USBSerial.printf("  pad%d stage=%d rssi=%d in=%lu (+%lu/10s) assoc=%lu id=%d batt=%d/%d(raw %02x) up=%lus gip(seen=%lu missed=%lu) lostFrames=%lu/%lu\n", i, p.stage, p.rssi,
                   (unsigned long)p.inputCount, (unsigned long)(p.inputCount - lastIn[i]), (unsigned long)p.assocCount, p.identified,
                   p.battType, p.battLevel, p.battRaw, (unsigned long)((millis() - p.connectedAt) / 1000), (unsigned long)p.gipSeen, (unsigned long)p.inputGaps, (unsigned long)radio_lost_frames(i), (unsigned long)radio_rx_frames(i));
@@ -106,13 +121,24 @@ void setup() {
   if (updMode) dlog("UPDATE MODE");
 #endif
   pairing_begin();
+#ifdef TDONGLE_S3
+  nintendo_begin();  // BLE before reinitializing Wi-Fi for coexistence
+#endif
+#if defined(TDONGLE_S3) && (defined(XINPUT_MODE) || defined(SWITCH2_MODE))
+  // These modes log over UART. Keep event prints off the timing-critical path.
+  Serial.setTxBufferSize(1024);
+#endif
 #if HAS_SCREEN
   if (!updMode) {
 #endif
+#ifndef SWITCH2_MODE
   hid_begin();                                   // USB first, so a power hiccup can't starve enumeration
+#endif
+#ifndef TDONGLE_S3
   uint32_t t0 = millis();
   while (!hid_mounted() && millis() - t0 < 3000) delay(10);   // let the computer enumerate us
   delay(300);
+#endif
 #if HAS_SCREEN
   }
 #endif
@@ -138,7 +164,19 @@ void setup() {
   if (updMode) return;
 #endif
   gip_begin(onPad);
+#ifdef TDONGLE_S3
+  nintendo_started();
+#endif
+#ifdef SWITCH2_MODE
+  // The Switch starts sending commands immediately after enumeration.
+  // Initialize after the blocking radio setup so hid_task can respond at once.
+  hid_begin();
+#endif
+#ifdef TDONGLE_S3
+  USBSerial.printf("CrossPad ready, saved Xbox controllers: %d\n", pairing_count());
+#else
   USBSerial.printf("XBOX BRIDGE ready, known controllers: %d\n", pairing_count());
+#endif
   USBSerial.println("keys: s=status B=bootloader R=restart p=pairing f=forget-all v=rumble l=led d=debug");
 }
 
@@ -167,7 +205,18 @@ void loop() {
   boot_mark(3); pairing_tick();
   radio_set_pairing(pairing_beacon_flag());
   boot_mark(4); radio_tick();
+#ifdef TDONGLE_S3
+  nintendo_tick();
+#endif
   boot_mark(5); hid_task();
+#ifdef TDONGLE_S3
+  static bool hostActive = false;
+  const bool active = hid_mounted() && !hid_suspended();
+  if (!active && hostActive) {
+    for (int i = 0; i < MAX_PADS; ++i) gip_rumble(i, 0, 0, 0, 0);
+  }
+  hostActive = active;
+#endif
   ble_tick();
 #if HAS_SCREEN
   ui_pump();
@@ -189,7 +238,14 @@ void loop() {
   while (USBSerial.available()) {
     char c = USBSerial.read();
     if (c == 'p') { if (pairing_active()) pairing_stop(); else pairing_start(settings_pair_ms()); USBSerial.printf("pairing=%d\n", pairing_active()); }
-    else if (c == 'f') { pairing_clear(); USBSerial.println("forgot all controllers"); }
+    else if (c == 'f') {
+      pairing_stop();
+      pairing_clear();
+#ifdef TDONGLE_S3
+      nintendo_forget();
+#endif
+      USBSerial.println("forgot all controllers");
+    }
     else if (c == 'v') { for (int i = 0; i < MAX_PADS; i++) gip_rumble(i, 70, 70, 0, 0); rumbleOff = millis() + 700; USBSerial.println("rumble on"); }
     else if (c == 'l') { static uint8_t m = 0; const uint8_t modes[] = {0, 1, 2, 3, 4, 8, 9, 1}; m = (m + 1) % sizeof(modes); for (int i = 0; i < MAX_PADS; i++) gip_led(i, modes[m], 20); USBSerial.printf("led mode %u\n", modes[m]); }
     else if (c == 's') status();
@@ -213,8 +269,10 @@ void loop() {
     else if (c == 'B') { USBSerial.println("rebooting into bootloader..."); USBSerial.flush(); delay(100); boot_to_download(); }
     else if (c == 'R') { USBSerial.println("restarting..."); USBSerial.flush(); delay(100); ESP.restart(); }
   }
+#ifndef TDONGLE_S3
   static uint32_t lastStat = 0;
   if (millis() - lastStat > 10000) { lastStat = millis(); status(); }
+#endif
   stats_loop_end();
   delay(1);
 }

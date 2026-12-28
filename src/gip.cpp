@@ -2,6 +2,7 @@
 // Everything here runs on the main protocol task.
 #include "gip.h"
 #include "pairing.h"
+#include "rumble.h"
 
 #define CHUNK_MAX 640
 
@@ -29,15 +30,15 @@ struct Priv {
   bool chunkActive, identStarted, identDone, powered;
   uint8_t identTries, lastAnySeq;
   bool haveAnySeq;
-  uint32_t lastIdent, lastAssocResp, lastRumble, identSince, lastRestart;
+  uint32_t lastIdent, lastAssocResp, lastLed, identSince, lastRestart;
   volatile bool dropReq;
-  volatile bool rumbleDirty, ledDirty;
-  uint8_t rumble[4];
+  volatile bool ledDirty;
   uint8_t ledMode, ledBright;
 };
 
 static Pad pads[MAX_PADS];
 static Priv priv[MAX_PADS];
+static MotorOutput motors[MAX_PADS];
 static PadListener listener;
 static volatile bool dbg = false;
 void gip_set_debug(bool on) { dbg = on; }
@@ -47,17 +48,20 @@ extern void gipLogTx(int, uint8_t, uint8_t, uint8_t, int, bool);
 #define Serial0Log gipLogRx
 #define TxLog gipLogTx
 
-static int findPad(const uint8_t *mac) {
+static int findPad(const uint8_t *mac, bool nintendo = false) {
   for (int i = 0; i < MAX_PADS; i++)
-    if (pads[i].stage != PAD_FREE && !memcmp(pads[i].mac, mac, 6)) return i;
+    if (pads[i].stage != PAD_FREE && pads[i].nintendo == nintendo && !memcmp(pads[i].mac, mac, 6)) return i;
   return -1;
 }
 
-static int allocSlot(const uint8_t *mac) {
-  int k = pairing_index(mac);
-  if (k >= 0 && k < MAX_PADS && pads[k].stage == PAD_FREE) return k;
+static int allocSlot(int preferred = -1) {
+  if (preferred >= 0 && preferred < MAX_PADS && pads[preferred].stage == PAD_FREE) return preferred;
   for (int i = 0; i < MAX_PADS; i++) if (pads[i].stage == PAD_FREE) return i;
   return -1;
+}
+
+static bool activeSlot(int slot, bool nintendo) {
+  return slot >= 0 && slot < MAX_PADS && pads[slot].stage != PAD_FREE && pads[slot].nintendo == nintendo;
 }
 
 static uint8_t nextSeq(int i) {
@@ -84,13 +88,17 @@ static void sendAck(int i, uint8_t cmd, uint8_t seq, uint16_t len, uint16_t rem)
 static void sendIdentify(int i) { sendGip(i, C_IDENTIFY, O_INTERNAL, nullptr, 0); }
 static void sendPowerOn(int i) { uint8_t pl[1] = {0x00}; sendGip(i, C_POWER, O_INTERNAL, pl, 1); }
 static void sendLed(int i, uint8_t mode, uint8_t br) { uint8_t pl[3] = {0, mode, br}; sendGip(i, C_LED, O_INTERNAL, pl, 3); }
-static void sendRumble(int i, const uint8_t *r) {
-  // {unknown, motors mask, LT, RT, left, right, duration, delay, repeat}
-  uint8_t pl[9] = {0, 0x0f, r[2], r[3], r[0], r[1], 0xff, 0x00, 0xeb};
-  sendGip(i, C_RUMBLE, 0x00, pl, 9);
+static bool sendRumble(int i) {
+  uint8_t payload[9];
+  motors[i].payload(payload);
+  bool ok = sendGip(i, C_RUMBLE, 0, payload, sizeof(payload));
+  if (!ok) ++pads[i].motorTxErrors;
+  else if (motors[i].active()) ++pads[i].motorPackets;
+  else ++pads[i].motorStops;
+  return ok;
 }
 
-static void flushPending(int i);
+static void flushPending(int i, bool awake = true);
 static void notify(int i, PadEvent ev) { if (listener) listener(i, ev); }
 
 static void becomeReady(int i) {
@@ -98,7 +106,8 @@ static void becomeReady(int i) {
   if (p.stage == PAD_READY) return;
   p.stage = PAD_READY;
   if (!priv[i].powered) { sendPowerOn(i); priv[i].powered = true; }
-  { uint8_t stop[4] = {0, 0, 0, 0}; sendRumble(i, stop); }   // like xone: clear any rumble state
+  motors[i].reset(true, millis());
+  sendRumble(i);  // clear any old motor state
   sendLed(i, 1, priv[i].ledBright ? priv[i].ledBright : 20);
   notify(i, PADEV_READY);
 }
@@ -106,6 +115,7 @@ static void becomeReady(int i) {
 static void dropPad(int i) {
   Pad &p = pads[i];
   if (p.stage == PAD_FREE) return;
+  motors[i].reset(false, millis());
   memset(&p.in, 0, sizeof(p.in));
   p.stage = PAD_FREE;
   radio_register(i, nullptr);
@@ -127,6 +137,17 @@ static int gipVarint(const uint8_t *p, int n, uint32_t *out) {
   *out = v; return i;
 }
 
+static void countInput(Pad &p) {
+  uint32_t now = millis();
+  if (p.inputCount) {
+    uint32_t d = now - p.lastInputAt;
+    int b = d < 10 ? 0 : d < 20 ? 1 : d < 40 ? 2 : d < 80 ? 3 : d < 160 ? 4 : 5;
+    p.inHist[b]++;
+  }
+  p.inputCount++;
+  p.lastInputAt = now;
+}
+
 static void onInput(int i, const uint8_t *pl, uint32_t plen) {
   Pad &p = pads[i];
   if (plen < 14) return;
@@ -138,12 +159,7 @@ static void onInput(int i, const uint8_t *pl, uint32_t plen) {
   p.in.rx = (int16_t)u16(pl + 10);
   p.in.ry = (int16_t)~u16(pl + 12);
   if (plen == 44) p.in.share = pl[18] & 1;  // Series controllers: share byte at len-26
-  {
-    uint32_t t = millis(), d = t - p.lastInputAt;
-    if (p.inputCount) { int b = d < 10 ? 0 : d < 20 ? 1 : d < 40 ? 2 : d < 80 ? 3 : d < 160 ? 4 : 5; p.inHist[b]++; }
-  }
-  p.inputCount++;
-  p.lastInputAt = millis();
+  countInput(p);
   if (p.stage != PAD_READY) becomeReady(i);   // reconnect without re-announce
 }
 
@@ -185,6 +201,7 @@ static void handlePacket(int i, uint8_t cmd, uint8_t opt, uint8_t seq, uint32_t 
       // forget what we thought we knew and run the handshake again.
       if ((p.stage == PAD_READY || v.identDone) && millis() - v.lastRestart > 3000) {
         v.lastRestart = millis();
+        motors[i].reset(false, v.lastRestart);
         v.identStarted = v.identDone = v.powered = v.chunkActive = false;
         v.identTries = 0; v.haveAnySeq = false;
         p.identified = false;
@@ -230,13 +247,18 @@ static void sendAssocResp(int i) {
   radio_send_mgmt(0x10, pads[i].mac, body, sizeof(body));
 }
 
-static void flushPending(int i) {
+static void flushPending(int i, bool awake) {
   Priv &v = priv[i];
-  uint32_t now = millis();
-  if (pads[i].stage != PAD_READY) return;
-  if (v.rumbleDirty && now - v.lastRumble >= 15) { v.rumbleDirty = false; v.lastRumble = now; sendRumble(i, v.rumble); }
-  if (v.ledDirty) { v.ledDirty = false; sendLed(i, v.ledMode, v.ledBright); }
-  if (v.rumbleDirty || v.ledDirty) radio_set_pending_tx(i, true);
+  if (pads[i].stage != PAD_READY || pads[i].nintendo) return;
+  const uint32_t now = millis();
+  MotorOutput &m = motors[i];
+  if (m.due(now) && m.canSend(now, awake)) m.submitted(now, sendRumble(i));
+  if (m.waiting()) radio_set_pending_tx(i, true);
+  if (v.ledDirty && (awake || now - v.lastLed >= 150)) {
+    v.ledDirty = false;
+    v.lastLed = now;
+    sendLed(i, v.ledMode, v.ledBright);
+  }
 }
 
 void gip_begin(PadListener l) { listener = l; for (int i = 0; i < MAX_PADS; i++) priv[i].seq = 1; }
@@ -247,7 +269,7 @@ void gip_handle(const RadioEvent &ev) {
     int i = findPad(ev.mac);
     bool fresh = false;
     if (i < 0) {
-      i = allocSlot(ev.mac);
+      i = allocSlot(pairing_index(ev.mac));
       if (i < 0) return;
       fresh = true;
     }
@@ -294,45 +316,90 @@ void gip_tick() {
   uint32_t now = millis();
   for (int i = 0; i < MAX_PADS; i++) {
     Pad &p = pads[i];
-    if (p.stage == PAD_FREE) continue;
+    if (p.stage == PAD_FREE || p.nintendo) continue;
     if (now - radio_last_rx(i) > PAD_TIMEOUT_MS) { dropPad(i); continue; }
     Priv &v = priv[i];
     if (v.dropReq) { v.dropReq = false; dropPad(i); continue; }
     // Identification is optional (input flows without it): don't let a stalled handshake block the pad.
     if (p.stage == PAD_IDENT && now - v.identSince > 1500) becomeReady(i);
     if (!v.identDone && v.identTries < 6 && now - v.lastIdent > 1200 && now - p.connectedAt > 800) { v.lastIdent = now; v.identTries++; sendIdentify(i); }
-    if (p.stage == PAD_READY) {
-      if ((v.rumbleDirty || v.ledDirty) && now - v.lastRumble >= 150) flushPending(i);   // fallback if no frame arrived
-    }
+    if (p.stage == PAD_READY) flushPending(i, false);
   }
 }
 
 const Pad &gip_pad(int slot) { return pads[slot]; }
 int gip_connected_count() { int n = 0; for (int i = 0; i < MAX_PADS; i++) if (pads[i].stage == PAD_READY) n++; return n; }
 
+int gip_nintendo_connect(const uint8_t *mac, uint16_t pid, int8_t rssi) {
+  if (!mac) return -1;
+  int slot = findPad(mac, true);
+  if (slot >= 0) return pads[slot].pid == pid ? slot : -1;
+  slot = allocSlot();
+  if (slot < 0) return -1;
+  Pad &p = pads[slot];
+  p = {};
+  p.nintendo = true;
+  memcpy(p.mac, mac, sizeof(p.mac));
+  p.vid = 0x057e;
+  p.pid = pid;
+  p.rssi = rssi;
+  p.connectedAt = millis();
+  p.assocCount = 1;
+  p.stage = PAD_ASSOC;
+  notify(slot, PADEV_CONNECTED);
+  return slot;
+}
+
+void gip_nintendo_input(int slot, const PadInput &input, int8_t battery, int8_t rssi) {
+  if (!activeSlot(slot, true)) return;
+  Pad &p = pads[slot];
+  bool guideChanged = input.guide != p.in.guide;
+  p.in = input;
+  p.rssi = rssi;
+  p.battKnown = battery >= 0 && battery <= 3;
+  p.battType = p.battKnown ? 1 : 0;  // battery-powered in the shared display/report format
+  p.battLevel = p.battKnown ? battery : 0;
+  countInput(p);
+  if (p.stage != PAD_READY) {
+    p.stage = PAD_READY;
+    notify(slot, PADEV_READY);
+  }
+  if (guideChanged) notify(slot, input.guide ? PADEV_GUIDE_DOWN : PADEV_GUIDE_UP);
+}
+
+void gip_nintendo_disconnect(int slot) {
+  if (!activeSlot(slot, true)) return;
+  Pad &p = pads[slot];
+  p.in = {};
+  p.stage = PAD_FREE;
+  notify(slot, PADEV_DISCONNECTED);  // keep identity available to the event logger
+  if (p.stage == PAD_FREE) p = {};
+}
+
 void gip_rumble(int slot, uint8_t l, uint8_t r, uint8_t lt, uint8_t rt) {
   if (slot < 0 || slot >= MAX_PADS) return;
-  priv[slot].rumble[0] = l > 100 ? 100 : l; priv[slot].rumble[1] = r > 100 ? 100 : r;
-  priv[slot].rumble[2] = lt > 100 ? 100 : lt; priv[slot].rumble[3] = rt > 100 ? 100 : rt;
-  priv[slot].rumbleDirty = true;
-  radio_set_pending_tx(slot, true);
+  motors[slot].request(l, r, lt, rt);
+}
+
+bool gip_rumbling(int slot) {
+  return activeSlot(slot, false) && motors[slot].active();
 }
 
 void gip_led(int slot, uint8_t mode, uint8_t brightness) {
-  if (slot < 0 || slot >= MAX_PADS) return;
+  if (!activeSlot(slot, false)) return;
   priv[slot].ledMode = mode; priv[slot].ledBright = brightness; priv[slot].ledDirty = true; radio_set_pending_tx(slot, true);
 }
 
-void gip_disconnect(int slot) { if (slot >= 0 && slot < MAX_PADS) priv[slot].dropReq = true; }
+void gip_disconnect(int slot) { if (activeSlot(slot, false)) priv[slot].dropReq = true; }
 
 // Diagnostics: send a rumble/LED packet with the ACK-request flag set and see whether the controller acknowledges it.
 void gip_test_ack(int slot, int what) {
-  if (slot < 0 || slot >= MAX_PADS || pads[slot].stage == PAD_FREE) return;
+  if (!activeSlot(slot, false)) return;
   if (what == 0) {
-    uint8_t pl[9] = {0, 0x0f, 0, 0, 80, 80, 0xff, 0x00, 0xeb};
+    uint8_t pl[9] = {0, 0x0f, 0, 0, 65, 65, 40, 0, 0};
     sendGip(slot, C_RUMBLE, O_ACKREQ, pl, 9);
   } else if (what == 1) {
-    uint8_t pl[9] = {0, 0x0f, 0, 0, 80, 80, 0xff, 0x00, 0xeb};
+    uint8_t pl[9] = {0, 0x0f, 0, 0, 65, 65, 40, 0, 0};
     sendGip(slot, C_RUMBLE, O_INTERNAL | O_ACKREQ, pl, 9);
   } else {
     uint8_t pl[3] = {0, 2, 20};

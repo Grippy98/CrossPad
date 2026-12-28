@@ -21,6 +21,8 @@ Every claim is tagged with how it is known:
 Only **one controller model and firmware** was tested. Other controllers, older Xbox One pads, Elite pads, and
 headsets are not covered by observation.
 
+> **CrossPad test update** — The observations below describe the upstream board. On a T-Dongle-S3 an Xbox controller responded to both grips and both impulse triggers over native Xbox Wireless. See [the CrossPad motor test and report format](../T-Dongle-S3.md#xbox-rumble). The cause of the upstream controller’s different behavior remains unknown.
+
 ## 1. Architecture
 
 ```

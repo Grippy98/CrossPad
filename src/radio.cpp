@@ -4,6 +4,7 @@
 // Microsoft vendor IE, and raw 802.11 TX/RX.
 #include "radio.h"
 #include "ble.h"
+#include "nintendo.h"
 #include <WiFi.h>
 #include "esp_wifi.h"
 #include "esp_timer.h"
@@ -216,6 +217,13 @@ void radio_begin() {
   cfg.ampdu_tx_enable = 0;  // needed to force a fixed OFDM rate
   cfg.static_rx_buf_num = 24;    // promiscuous mode on a busy band: more RX buffers so frames are not dropped after being ACKed
   cfg.dynamic_rx_buf_num = 64;
+#ifdef TDONGLE_S3
+  // Leave internal memory for BLE link buffers and the 25 KiB LCD canvas.
+  if (nintendo_mixed()) {
+    cfg.static_rx_buf_num = 12;
+    cfg.dynamic_rx_buf_num = 24;
+  }
+#endif
   esp_wifi_init(&cfg);
   esp_wifi_set_storage(WIFI_STORAGE_RAM);
   esp_wifi_set_mode(WIFI_MODE_AP);
@@ -232,7 +240,11 @@ void radio_begin() {
   esp_wifi_start();
   // With Bluetooth running, 'no power save' aborts inside the Wi-Fi/Bluetooth coexistence code (pm_set_sleep_type); an AP
   // never power-saves anyway, so the call is simply skipped then.
+#ifdef TDONGLE_S3
+  if (!nintendo_mixed()) esp_wifi_set_ps(WIFI_PS_NONE);
+#else
   if (ble_state() == BLE_OFF) esp_wifi_set_ps(WIFI_PS_NONE);
+#endif
   esp_wifi_set_max_tx_power(44);   // ~11 dBm: plenty for a controller at arm's length, easier on a USB-powered board
   esp_wifi_set_promiscuous_rx_cb(rxCb);
   wifi_promiscuous_filter_t flt = {.filter_mask = WIFI_PROMIS_FILTER_MASK_ALL};

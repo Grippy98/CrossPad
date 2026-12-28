@@ -1,10 +1,12 @@
 #include "config.h"
-#ifndef XINPUT_MODE
+#if !defined(XINPUT_MODE) && !defined(SWITCH2_MODE)
 #include "hid.h"
 #include "USB.h"
 #include "USBHID.h"
 #include <Preferences.h>
 #include "pairing.h"
+#include "nintendo.h"
+#include "usb_rumble.h"
 
 extern "C" bool tud_hid_n_ready(uint8_t instance);
 extern "C" bool tud_hid_n_report(uint8_t instance, uint8_t report_id, void const *report, uint16_t len);
@@ -52,11 +54,18 @@ class XboxHidDevice : public USBHIDDevice {
  public:
   uint16_t _onGetDescriptor(uint8_t *buf) override { memcpy(buf, desc, descLen); return descLen; }
   void _onOutput(uint8_t id, const uint8_t *b, uint16_t len) override {
-    if (id < 1 || id > nSlots || len < 4) return;
+    usb_rumble::Command cmd;
+    if (!usb_rumble::hid(cmd, nSlots, id, b, len)) return;
     rumbleMsgs++;
-    // bytes: strong(left), weak(right), left trigger, right trigger (0..255 -> 0..100)
-    gip_rumble(id - 1, b[0] * 100 / 255, b[1] * 100 / 255, b[2] * 100 / 255, b[3] * 100 / 255);
+    gip_rumble(cmd.slot, cmd.left, cmd.right, cmd.lt, cmd.rt);
   }
+#ifdef TDONGLE_S3
+  // Arduino-ESP32 2.0.17 dispatches numbered control SET_REPORT writes
+  // here even for OUTPUT. This descriptor declares no feature reports.
+  void _onSetFeature(uint8_t id, const uint8_t *b, uint16_t len) override {
+    _onOutput(id, b, len);
+  }
+#endif
 };
 static XboxHidDevice dev;
 
@@ -67,6 +76,11 @@ void hid_begin() {
   p.end();
   nSlots = manual;
   if (pairing_count() > nSlots) nSlots = pairing_count();   // automatic: one USB gamepad per paired controller
+#ifdef TDONGLE_S3
+  // Keep room for live joins (including two separate Joy-Cons) without
+  // restarting both radios in the middle of a multiplayer session.
+  if (nintendo_enabled() && nSlots < 4) nSlots = 4;
+#endif
   if (nSlots < 1) nSlots = 1;
   if (nSlots > MAX_PADS) nSlots = MAX_PADS;
   descLen = 0;
@@ -77,10 +91,17 @@ void hid_begin() {
   hid.begin();
   USB.VID(0x303A);
   USB.PID(0x4010);
+#ifdef TDONGLE_S3
+  USB.productName("CrossPad");
+  USB.manufacturerName("T-Dongle-S3");
+  USB.usbAttributes(TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP);
+  USB.usbPower(500);
+#else
   USB.productName("Xbox Wireless Bridge");
   USB.manufacturerName("T-Embed");
   // Remote wakeup must be advertised in the configuration descriptor.
   USB.usbAttributes(TUSB_DESC_CONFIG_ATT_SELF_POWERED | TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP);
+#endif
   USB.begin();
 }
 
@@ -128,12 +149,19 @@ static void build(Rep &r, const Pad &p) {
 
 void hid_task() {
   if (!tud_mounted()) return;
-  for (int i = 0; i < nSlots; i++) {
+  // One IN transfer at a time. Rotate so a busy first stick cannot starve P2.
+  static int next;
+  for (int k = 0; k < nSlots; k++) {
+    const int i = (next + k) % nSlots;
     Rep r;
     build(r, gip_pad(i));
     if (lastValid[i] && !memcmp(&r, &last[i], sizeof(r))) continue;
     if (!tud_hid_n_ready(0)) return;   // never block the protocol task
-    if (tud_hid_n_report(0, i + 1, &r, sizeof(r))) { last[i] = r; lastValid[i] = true; sent++; }
+    if (tud_hid_n_report(0, i + 1, &r, sizeof(r))) {
+      last[i] = r; lastValid[i] = true; sent++;
+      next = (i + 1) % nSlots;
+    }
+    return;
   }
 }
 

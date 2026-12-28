@@ -1,4 +1,5 @@
 #include "pairing.h"
+#include "nintendo.h"
 #include <Preferences.h>
 
 static Preferences prefs;
@@ -15,7 +16,12 @@ static void save() {
 
 void pairing_begin() {
   prefs.begin("xbpairs", false);
+#ifdef TDONGLE_S3
+  // Only admit new controllers after the user opens the pairing window.
+  adoptFirst = false;
+#else
   adoptFirst = prefs.getBool("adopt", true);
+#endif
   nKnown = prefs.getUChar("n", 0);
   if (nKnown > MAX_PADS) nKnown = 0;
   memset(known, 0, sizeof(known));
@@ -62,7 +68,13 @@ void pairing_start(uint32_t ms) { windowUntil = millis() + ms; flagUntil = windo
 void pairing_stop() { windowUntil = 0; flagUntil = 0; }
 bool pairing_active() { return windowUntil && (int32_t)(windowUntil - millis()) > 0; }
 bool pairing_beacon_flag() { return flagUntil && (int32_t)(flagUntil - millis()) > 0; }
-void pairing_paired_one() { flagUntil = 0; windowUntil = millis() + 20000; }
+void pairing_paired_one() {
+#ifdef TDONGLE_S3
+  // A single window can enroll an Xbox pad and both independent Joy-Con 2s.
+  if (nintendo_enabled()) return;
+#endif
+  flagUntil = 0; windowUntil = millis() + 20000;
+}
 uint32_t pairing_ms_left() { return pairing_active() ? windowUntil - millis() : 0; }
 
 bool pairing_allows(const uint8_t *mac) {

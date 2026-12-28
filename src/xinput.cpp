@@ -22,6 +22,7 @@
 #include "dlog.h"
 #include <math.h>
 #include "gip.h"
+#include "usb_rumble.h"
 #include <Preferences.h>
 #include "pairing.h"
 #include "USB.h"
@@ -44,7 +45,7 @@ static uint8_t lastRep[XI_MAX_IF][20];
 static bool lastValid[XI_MAX_IF];
 static uint32_t lastSent[XI_MAX_IF];
 static volatile uint32_t sent = 0, rumbleMsgs = 0;
-static volatile int8_t ifToSlot[XI_MAX_IF];   // XInput interface k carries controller slot ifToSlot[k] (-1 = none)
+static volatile int8_t ifToSlot[XI_MAX_IF] = {-1, -1, -1, -1};  // no route until remap()
 
 // ---------------------------------------------------------------- descriptors (built on demand)
 static uint8_t cfgDesc[9 + XI_MAX_IF * XI_IF_MAX_LEN];
@@ -142,10 +143,10 @@ static bool drvXfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t n
   for (int i = 0; i < XI_MAX_IF; i++) {
     if (!opened[i]) continue;
     if (ep == epOut[i]) {
-      if (result == XFER_RESULT_SUCCESS && n >= 5 && outBuf[i][0] == 0x00 && outBuf[i][1] == 0x08) {
+      usb_rumble::Command cmd;
+      if (result == XFER_RESULT_SUCCESS && usb_rumble::xinput(cmd, ifToSlot[i], MAX_PADS, outBuf[i], n)) {
         rumbleMsgs++;
-        // 00 08 00 <left/strong> <right/weak> ...  (0..255) -> GIP motor strength (0..100)
-        if (ifToSlot[i] >= 0) gip_rumble(ifToSlot[i], outBuf[i][3] * 100 / 255, outBuf[i][4] * 100 / 255, 0, 0);
+        gip_rumble(cmd.slot, cmd.left, cmd.right, cmd.lt, cmd.rt);
       }
       usbd_edpt_xfer(rhport, epOut[i], outBuf[i], sizeof(outBuf[i]));   // re-arm
       return true;
@@ -305,6 +306,10 @@ void hid_task() {
   int ready = 0;
   for (int i = 0; i < MAX_PADS; i++) if (gip_pad(i).stage == PAD_READY) ready++;
   int want = ready > XI_MAX_IF ? XI_MAX_IF : ready;
+#ifdef TDONGLE_S3
+  // Keep player one enumerated even while waiting for the first connection.
+  if (!want) want = 1;
+#endif
   if (want != wantVal) { wantVal = want; wantSince = now; }
   if (want > nIf && now - wantSince > 1200) { applyLayout(want, style); return; }          // a controller appeared
   // A controller went away. Wait a few seconds so a brief radio dropout doesn't unplug a pad, and never pull the

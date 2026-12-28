@@ -42,6 +42,8 @@ struct Pad {
   uint32_t connectedAt, lastInputAt;
   uint32_t inputCount, assocCount;
   bool identified;                // controller completed the GIP identify handshake
+  bool nintendo;                  // BLE input, independent of Xbox radio and pairing
+  uint32_t motorPackets, motorStops, motorTxErrors;  // local radio submissions
   PadInput in;
 };
 
@@ -54,8 +56,15 @@ void gip_tick();                          // timeouts, identify retries, pending
 const Pad &gip_pad(int slot);
 int gip_connected_count();
 
+// Main task only. Reserve a shared player slot (-1 if unavailable), then
+// publish decoded reports. Battery is a level from 0 to 3, or -1 if unknown.
+int gip_nintendo_connect(const uint8_t *mac, uint16_t pid, int8_t rssi);
+void gip_nintendo_input(int slot, const PadInput &input, int8_t battery, int8_t rssi);
+void gip_nintendo_disconnect(int slot);
+
 // Thread-safe request setters (applied from gip_tick on the protocol task).
 void gip_rumble(int slot, uint8_t left, uint8_t right, uint8_t lt, uint8_t rt);  // 0..100
+bool gip_rumbling(int slot);   // protocol task only, requested state
 void gip_led(int slot, uint8_t mode, uint8_t brightness);                         // mode: 0 off,1 on,2..4 blink,8/9 fade
 void gip_disconnect(int slot);
 void gip_set_debug(bool on);

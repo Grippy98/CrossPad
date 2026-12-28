@@ -18,6 +18,22 @@ static const uint8_t SCAN_CHANNELS[] = {1, 6, 11};
 // Drop a controller if nothing is heard from it for this long.
 #define PAD_TIMEOUT_MS 4000
 
+// BOOT doubles as the T-Embed knob key and the T-Dongle mode/pair button.
+#define PIN_ENC_KEY 0
+#ifdef TDONGLE_S3
+// HAS_SCREEN enables the full T-Embed menu, updater and power controls.
+// The T-Dongle has its own 160x80 status display and clocked APA102 LED.
+#define HAS_SCREEN 0
+#define HAS_PMIC 0
+#define PIN_LCD_CS 4
+#define PIN_LCD_DC 2
+#define PIN_LCD_RST 1
+#define PIN_LCD_BL 38
+#define PIN_SPI_SCK 5
+#define PIN_SPI_MOSI 3
+#define PIN_LED 40
+#define PIN_LED_CLK 39
+#else
 // T-Embed CC1101 pins (from LilyGO's pin map).
 #define PIN_PWR_EN 15
 #define PIN_LCD_CS 41
@@ -28,7 +44,6 @@ static const uint8_t SCAN_CHANNELS[] = {1, 6, 11};
 #define PIN_SPI_MISO 10
 #define PIN_ENC_A 4
 #define PIN_ENC_B 5
-#define PIN_ENC_KEY 0
 // Board variants. T-Embed (default): screen + 8-LED ring + knob + charger chip.
 // Headless (-DHEADLESS=1): a bare ESP32-S3 board: no screen/ring/charger; one optional RGB LED, the BOOT button
 // (GPIO0) as an optional pair button, and a pairing window that opens automatically at power-up.
@@ -53,6 +68,7 @@ static const uint8_t SCAN_CHANNELS[] = {1, 6, 11};
 #define PIN_LED LED_PIN
 #define PIN_CC1101_CS 12
 #define PIN_SD_CS 13
+#endif
 
 // The visible part of the (partly damaged) display is the left side: lay the UI out in this width.
 #ifndef UI_W

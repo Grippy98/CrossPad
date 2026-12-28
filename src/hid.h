@@ -1,8 +1,8 @@
 #pragma once
 #include "config.h"
 #include "gip.h"
-#ifdef XINPUT_MODE
-// XInput must be the only USB function, so the log/console is the board's UART (the other USB-C port).
+#if defined(XINPUT_MODE) || defined(SWITCH2_MODE)
+// These USB profiles have no CDC function. The console uses UART0.
 #define USBSerial Serial
 #else
 #include "USB.h"

@@ -2,6 +2,9 @@
 #include "esp_system.h"
 #include "esp_attr.h"
 #include "soc/rtc_cntl_reg.h"
+#ifdef TDONGLE_S3
+#include "esp32-hal-tinyusb.h"
+#endif
 
 static RTC_NOINIT_ATTR uint32_t guardMagic;
 static RTC_NOINIT_ATTR uint32_t crashCount;
@@ -16,6 +19,11 @@ void boot_mark(uint8_t step) { lastMark = (GUARD_MAGIC & 0xFFFFFF00u) | step; }
 uint8_t boot_prev_mark() { return prevMark; }
 
 void boot_to_download() {
+#ifdef TDONGLE_S3
+  // Switch the S3's shared PHY from USB-OTG to the ROM's USB Serial/JTAG
+  // controller so the flash port reappears even without a power cycle.
+  usb_persist_restart(RESTART_BOOTLOADER);
+#endif
   // Make the ROM boot straight into USB download mode on the next reset.
   REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
   esp_restart();
