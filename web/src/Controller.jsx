@@ -27,8 +27,11 @@ const rightGrip = rightSeam + ' L 779 822 H 872 V 526 Z'
 const rim = `M 201 816 C 216 815 231 772 296 707 C 322 681 336 669 366 669
   H 624 C 656 669 669 682 696 707 C 751 765 773 812 786 816
   L 765 824 L 625 702 H 361 L 230 824 Z`
-const trigger = 'M281 318 C282 291 287 274 303 269 C319 264 341 261 355 262 Q370 263 373 277 L378 302 Q321 300 281 318 Z'
-const shoulder = 'M 269 365 C 281 326 289 320 313 315 C 331 311 350 309 364 309 C 382 309 388 319 400 336 Q 322 340 269 365 Z'
+// The trigger sits behind the wider bumper. The lower edge of the
+// bumper is also the seam in the shell, so there is no third, inert cap.
+const trigger = 'M269 353 C278 314 287 298 311 292 Q342 284 363 285 C380 286 387 301 394 326 Q324 332 269 353 Z'
+const shoulder = `M239 396 C246 367 261 347 289 338 C320 327 362 321 389 321
+  Q408 321 424 346 Q419 372 390 367 C365 362 355 354 317 361 Q267 370 239 396 Z`
 
 const letters = [
   'M -12.5 12 L -3 -13 H 3 L 12.5 12 H 6.4 L 4.6 6.5 H -4.6 L -6.4 12 Z M -3.1 2 H 3.1 L 0 -7 Z',
@@ -39,7 +42,6 @@ const letters = [
 
 const fills = {
   shell: ['#efeff1', '#e6e7e9', '#e0e1e4', '#d3d4d6'],
-  edge: ['#fcfcfd', '#e6e7e9', '#c9cacc'],
   rim: ['#cfd0d2', '#b5b6b9'],
   shoulder: ['#606060', '#4b4b4b', '#292929'],
   shoulderPress: ['#ff8652', orange, '#d33e0c'],
@@ -117,35 +119,41 @@ export default function Controller({
     },
   } : {}
 
-  const bumper = side => {
-    const i = 4 + side
-    const squeeze = bounded(triggers?.[side], 0)
-    const amount = motor === 2 + side ? 1 : squeeze
+  const shoulders = side => {
+    const button = side + 4
+    const pressure = motor === 2 + side ? 1 : bounded(triggers?.[side], 0)
+    const mirror = side ? 'translate(1000 0) scale(-1 1)' : undefined
+    const triggerName = side ? 'RT' : 'LT'
+    const bumperName = side ? 'RB' : 'LB'
+    const label = (name, cx, cy, tilt) => {
+      const x = side ? 1000 - cx : cx
+      return <text x={x} y={cy} transform={`rotate(${side ? tilt : -tilt} ${x} ${cy})`}
+        fontFamily="Arial, Helvetica, sans-serif" fontSize="23" fontWeight="900"
+        textAnchor="middle" stroke="white" strokeWidth=".45" fill="white">{name}</text>
+    }
     return (
-      <g fontFamily="Arial, Helvetica, sans-serif" fontSize="22" fontWeight="900"
-          stroke="white" strokeWidth=".5" textAnchor="middle" fill="white">
+      <g>
         <g pointerEvents="none" aria-label={side ? 'Right trigger' : 'Left trigger'}>
-          <g transform={side ? 'translate(1000 0) scale(-1 1)' : undefined}>
-            <path d={trigger} fill={paint('shoulder')} stroke="#161619" strokeWidth="2.6" />
-            <path d="M286 300 Q290 277 306 273 Q329 266 353 266 Q366 266 369 279"
-              fill="none" stroke="#fff" strokeOpacity=".32" strokeWidth="1.5" />
-            {amount > 0 && <g clipPath={paint('triggerClip')} stroke="none">
-              <rect x="280" y="260" width="101" height="61" fill={orange} opacity=".38" />
-              <rect x="280" y={307 - 47 * amount} width="101" height="60" fill={orange} />
+          <g transform={mirror}>
+            <path data-control={triggerName} d={trigger}
+              fill={paint(pressure > 0 ? 'shoulderPress' : 'shoulder')} stroke="#131316" strokeWidth="2.6" />
+            {pressure > 0 && pressure < 1 && <g clipPath={paint('triggerClip')}>
+              <rect x="267" y="283" width="131" height={44 * (1 - pressure)} fill="#18181a" opacity=".55" />
             </g>}
+            <path d="M281 332 Q289 302 312 296 Q344 288 363 289 Q379 290 385 310"
+              fill="none" stroke="#fff" strokeOpacity=".32" strokeWidth="1.5" />
           </g>
-          <text x={side ? 670 : 330} y="292" transform={side ? 'rotate(5 670 292)' : 'rotate(-5 330 292)'}>
-            {side ? 'RT' : 'LT'}
-          </text>
+          {label(triggerName, 337, 316, 7)}
         </g>
-        <g {...control(i)}>
-          <g transform={side ? 'translate(1000 0) scale(-1 1)' : undefined}>
-            <path d={shoulder} fill={paint(lit(i) ? 'shoulderPress' : 'shoulder')} stroke="#090909" strokeWidth="2.6" />
-            <path d="M276 350 Q284 325 309 319 Q338 312 364 312 Q379 312 387 324" fill="none" stroke="#fff" strokeOpacity=".23" strokeWidth="1.5" />
+        <g {...control(button)}>
+          <g transform={mirror}>
+            <path data-control={bumperName} d={shoulder}
+              fill={paint(lit(button) ? 'shoulderPress' : 'shoulder')} stroke="#121215"
+              strokeWidth="2.6" strokeLinejoin="round" />
+            <path d="M252 369 Q267 349 292 342 Q344 325 390 325 Q404 325 417 344"
+              stroke="white" strokeOpacity=".55" strokeWidth="2" fill="none" />
           </g>
-          <text x={side ? 666 : 336} y="336" transform={side ? 'rotate(3 666 336)' : 'rotate(-3 336 336)'}>
-            {side ? 'RB' : 'LB'}
-          </text>
+          {label(bumperName, 347, 351, 8)}
         </g>
       </g>
     )
@@ -198,24 +206,20 @@ export default function Controller({
   }
 
   return (
-    <svg className="controller" viewBox="136 255 720 565" xmlns="http://www.w3.org/2000/svg"
+    <svg className="controller" viewBox="136 278 720 542" xmlns="http://www.w3.org/2000/svg"
       role={onSelect ? 'group' : 'img'} aria-label={onSelect ? 'Select a gamepad button' : 'Gamepad input display'}
       style={{ userSelect: 'none' }}>
       <Fills id={id} />
-      {bumper(0)}
-      {bumper(1)}
       <g pointerEvents="none">
         <path d={shell} fill={paint('shell')} />
         <g clipPath={paint('bodyClip')}>
           <path d={shell} fill={paint('shading')} />
-          <path d="M 231 403 Q 252 371 315 359 Q 343 352 367 360 C 393 368 418 377 424 347 H 577 C 582 376 608 367 633 360 C 676 348 735 374 765 404 V 307 H 231 Z" fill={paint('edge')} />
           <path d={leftGrip} fill={paint(motor === 0 ? 'motor' : 'grip')} />
           <path d={rightGrip} fill={paint(motor === 1 ? 'motor' : 'grip')} />
           <path d={rim} fill={paint('rim')} />
           <g strokeLinejoin="round" strokeWidth="1.45" fill="none">
             {['#fff', '#656669'].map((stroke, i) => (
               <g key={stroke} stroke={stroke} transform={i ? undefined : 'translate(0 1.7)'}>
-                <path d="M238 397 C265 366 331 348 367 359 C390 366 418 378 424 346 M577 346 C582 376 605 368 633 359 C672 348 738 372 759 397" />
                 <path d={leftSeam} />
                 <path d={rightSeam} />
                 <path d={rim} />
@@ -227,6 +231,8 @@ export default function Controller({
         <path d={shell} fill="none" stroke="#121213" strokeWidth="2.25" />
       </g>
 
+      {shoulders(0)}
+      {shoulders(1)}
       {stick(0)}
       {stick(1)}
 
