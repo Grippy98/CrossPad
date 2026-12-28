@@ -1,5 +1,6 @@
 // Host-side tests. Use tools/test_tdongle.sh after the PlatformIO build.
 #include "tdongle_ui.h"
+#include "tdongle_usb.h"
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -16,10 +17,42 @@ static Action gesture(Controls &c, uint32_t start, uint32_t length, bool wake = 
   return a;
 }
 
+static void usbTransitions() {
+  using Step = UsbChange::Step;
+  // Upgrade from a three-slot installation. The first selection in NVS
+  // takes priority over the old boot slot, including original Switch.
+  for (Mode fallback : {Mode::Hid, Mode::XInput, Mode::Switch2}) {
+    assert(savedMode(0xff, fallback) == fallback);
+    assert(savedMode(outputCount, fallback) == fallback);
+    for (uint8_t i = 0; i < outputCount; ++i)
+      assert(savedMode(i, fallback) == static_cast<Mode>(i));
+  }
+  for (uint32_t now : {0u, UINT32_MAX - 32, UINT32_MAX - 220}) {
+    UsbChange usb;
+    assert(!usb.busy() && usb.poll(now) == Step::Idle);
+    usb.request(Mode::XInput, now, true);
+    usb.request(Mode::Switch2, now + 25, false);
+    assert(usb.target == Mode::Switch2 && usb.poll(now + 25) == Step::Idle);
+    assert(usb.busy() && usb.poll(now + 149) == Step::Idle);
+    assert(usb.poll(now + 150) == Step::Detach);
+    assert(usb.poll(now + 151) == Step::Idle);
+    // Fast taps coalesce into a single reconnect, even across timer wrap.
+    usb.request(Mode::Switch, now + 380, false);
+    assert(usb.poll(now + 449) == Step::Idle);
+    assert(usb.poll(now + 450) == Step::Attach && usb.target == Mode::Switch);
+    assert(!usb.busy() && usb.poll(now + 451) == Step::Idle);
+    usb.request(Mode::Hid, now + 460, false);
+    assert(usb.poll(now + 460) == Step::Detach);
+    assert(usb.poll(now + 759) == Step::Idle);
+    assert(usb.poll(now + 760) == Step::Attach && !usb.busy());
+  }
+}
+
 static void controls() {
   assert(nextMode(Mode::Hid) == Mode::XInput);
   assert(nextMode(Mode::XInput) == Mode::Switch2);
-  assert(nextMode(Mode::Switch2) == Mode::Hid);
+  assert(nextMode(Mode::Switch2) == Mode::Switch);
+  assert(nextMode(Mode::Switch) == Mode::Hid);
   Controls c;
   c.update(29999, false);
   assert(c.awake());
@@ -76,9 +109,10 @@ static void controls() {
 class Frame : public GFXcanvas16 {
  public:
   Frame() : GFXcanvas16(160, 80) {}
-  std::string content;
+  std::string content, destination;
   size_t write(uint8_t c) override {
     content += char(c);
+    if (getCursorY() == 39) destination += char(c);  // destination, independent of the OUT header
     size_t printed = GFXcanvas16::write(c);
     assert(getCursorX() <= width() && getCursorY() + 8 <= height());
     return printed;
@@ -86,6 +120,7 @@ class Frame : public GFXcanvas16 {
   bool shows(const char *str) const { return content.find(str) != std::string::npos; }
   void render(const Display &s) {
     content.clear();
+    destination.clear();
     draw(*this, s);
   }
 };
@@ -93,45 +128,84 @@ class Frame : public GFXcanvas16 {
 static void display() {
   Frame f;
   Display s = {};
-  s.awake = s.nintendo = true;
+  s.awake = true;
+  s.input = Input::Mixed;
+  s.channel = 11;
   s.mode = Mode::Switch2;
   s.count = 2;
   s.rows[0] = {0, -1, 1, 106, 0x2066};
   s.rows[1] = {-78, 2, 0, 110, 0x2067};
   f.render(s);
-  assert(f.shows("MIXED") && f.shows("SWITCH 2 PRO"));
+  assert(f.shows("MIXED") && f.shows("SWITCH 2 PRO") && f.shows("CH 11"));
   assert(f.shows("Joy-Con R") && f.shows("Joy-Con L"));
   // An unknown signal is a dash, never maximum bars.
   assert(f.getPixel(128, 35) == f.getPixel(0, 35));
   assert(f.getPixel(128, 51) != f.getPixel(0, 51));
+  s.input = Input::Ble;
+  f.render(s);
+  assert(f.shows("BLE ONLY") && f.shows("2 PADS") && !f.shows("CH 11"));
+  assert(f.shows("Joy-Con R") && f.shows("Joy-Con L"));
+  s.count = 3;
+  f.render(s);
+  assert(f.shows("3 PADS") && f.shows("1/2"));
+  s.count = 2;
+  s.state = DisplayState::Pairing;
+  s.pairSeconds = 60;
+  f.render(s);
+  assert(f.shows("PAIR 60s") && f.shows("Hold SYNC"));
+  assert(!f.shows("Xbox") && !f.shows("Hold Pair"));
+  s.bleError = true;
+  f.render(s);
+  assert(f.shows("BLE unavailable") && f.shows("Restart and try again"));
+  assert(!f.shows("SYNC") && !f.shows("Xbox"));
+  s.bleError = false;
+  s.input = Input::Mixed;
+  s.state = DisplayState::Normal;
   s.rows[0].pid = 0x2069;
   s.rows[1].pid = 0x02ea;
   f.render(s);
   assert(f.shows("Pro") && f.shows("Xbox"));
   s.state = DisplayState::Pairing;
-  s.pairSeconds = 60;
   f.render(s);
   assert(f.shows("Hold SYNC") && f.shows("Hold Pair"));
   s.bleError = true;
   f.render(s);
-  assert(f.shows("BLE OFF") && !f.shows("SYNC"));
+  assert(f.shows("BLE OFF") && f.shows("Hold Xbox Pair") && !f.shows("SYNC"));
   s.bleError = false;
+  s.input = Input::Xbox;
+  f.render(s);
+  assert(f.shows("Hold Xbox Pair") && !f.shows("SYNC"));
+  s.state = DisplayState::Normal;
+  f.render(s);
+  assert(f.shows("XBOX") && f.shows("CH 11"));
   s.state = DisplayState::Holding;
   s.heldMs = 1500;
   f.render(s);
   assert(f.shows("CANCEL PAIRING") && f.shows("Release now"));
   s.heldMs = 5000;
-  f.render(s);
-  assert(f.shows("Xbox only") && !f.shows("PAIRING"));
+  for (Input input : {Input::Mixed, Input::Xbox, Input::Ble}) {
+    s.input = input;
+    f.render(s);
+    assert(f.shows(inputName(nextInput(input))) && !f.shows("PAIRING"));
+  }
   s.heldMs = 8000;
   f.render(s);
   assert(f.shows("BOOTLOADER") && f.shows("Release to cancel"));
   s.state = DisplayState::SwitchingInput;
+  for (Input input : {Input::Mixed, Input::Xbox, Input::Ble}) {
+    s.input = input;
+    f.render(s);
+    assert(f.destination == inputName(input));
+  }
+  s.state = DisplayState::Switching;
+  for (Mode mode : {Mode::Hid, Mode::XInput, Mode::Switch2}) {
+    s.mode = mode;
+    f.render(s);
+    assert(f.destination == modeName(mode));
+  }
+  s.state = DisplayState::Error;
   f.render(s);
-  assert(f.shows("Xbox only"));
-  s.nintendo = false;
-  f.render(s);
-  assert(f.shows("Mixed"));
+  assert(f.shows("Restart and try again") && !f.shows("Reflash"));
 }
 
 // Render the very same Adafruit GFX drawing code used on the LCD. Each
@@ -154,12 +228,13 @@ static void sheet(const char *file, const Display (&screens)[4]) {
 }
 
 int main() {
+  usbTransitions();
   controls();
   display();
   Display s = {};
   s.awake = s.mounted = true;
   s.channel = 6;
-  s.nintendo = true;
+  s.input = Input::Mixed;
   Frame waiting;
   waiting.render(s);
   assert(waiting.shows("CrossPad") && waiting.shows("Waiting"));
@@ -176,7 +251,7 @@ int main() {
   status[2] = s;
   s.mode = Mode::Switch2;
   s.count = 1;
-  s.nintendo = false;
+  s.input = Input::Xbox;
   s.rows[0] = {-62, -1, 1, 109, 0x02ea};
   status[3] = s;
   sheet("status.raw", status);
@@ -197,10 +272,11 @@ int main() {
   input[0].state = DisplayState::Holding;
   input[0].heldMs = 5300;
   input[1].state = DisplayState::SwitchingInput;
-  input[1].nintendo = true;
+  input[1].input = Input::Ble;
   input[2].state = DisplayState::Holding;
   input[2].heldMs = 8900;
-  input[3].nintendo = input[3].bleError = true;
+  input[3].input = Input::Mixed;
+  input[3].bleError = true;
   sheet("input.raw", input);
   puts("Passed USB mode, input source, debounce, hold, sleep, wake, timer wrap and LCD rendering");
 }

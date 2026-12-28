@@ -13,7 +13,7 @@ constexpr uint8_t percent(uint8_t level) {
   return (level * 100u + 127u) / 255u;
 }
 
-// Arduino USBHID passes the one-based report ID separately on both paths.
+// The caller separates the one-based report ID on both USB paths.
 inline bool hid(Command &cmd, int slots, uint8_t id, const uint8_t *data, size_t len) {
   if (!data || len != 4 || id == 0 || id > slots) return false;
   cmd = {id - 1, percent(data[0]), percent(data[1]), percent(data[2]), percent(data[3])};

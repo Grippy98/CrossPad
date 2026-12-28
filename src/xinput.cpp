@@ -15,7 +15,7 @@
 // Descriptor style A = class descriptor of a real wired pad (0x21); style B = the receiver-style 0x22 descriptor used
 // by the multi-controller emulation in github.com/Berghopper/360-w-raw-gadget (MIT).
 #include "config.h"
-#ifdef XINPUT_MODE
+#if defined(XINPUT_MODE) || defined(TDONGLE_S3)
 #include "hid.h"
 #include "settings.h"
 #include "evlog.h"
@@ -32,9 +32,27 @@ extern "C" {
 #include "device/usbd_pvt.h"
 #include "esp32-hal-tinyusb.h"
 }
+#ifdef TDONGLE_S3
+#include "usb_profiles.h"
+#include "tdongle_usb.h"
+#endif
 
 #define XI_MAX_IF 4
 #define XI_IF_MAX_LEN (9 + 20 + 14)
+
+#ifdef TDONGLE_S3
+namespace usbXinput {
+#endif
+
+// TinyUSB registers application drivers once, including when a different
+// profile boots. Do not claim endpoints or re-arm stale transfers on detach.
+static bool trafficEnabled() {
+#ifdef TDONGLE_S3
+  return tdongle_xinput_active();
+#else
+  return true;
+#endif
+}
 
 static int nIf = 1;                 // interfaces currently exposed
 static int style = 0;               // 0 = A, 1 = B
@@ -83,9 +101,13 @@ static void buildConfig() {
   for (int i = 0; i < n; i++) serialStr[1 + i] = sn[i];
 }
 
+#ifdef TDONGLE_S3
+uint8_t const *configurationDescriptor(uint8_t) { return cfgDesc; }
+uint8_t const *deviceDescriptor() {
+#else
 extern "C" uint8_t const *tud_descriptor_configuration_cb(uint8_t) { return cfgDesc; }
-
 extern "C" uint8_t const *tud_descriptor_device_cb(void) {
+#endif
   static const tusb_desc_device_t dev = {
       .bLength = sizeof(tusb_desc_device_t), .bDescriptorType = TUSB_DESC_DEVICE, .bcdUSB = 0x0200,
       .bDeviceClass = 0xFF, .bDeviceSubClass = 0xFF, .bDeviceProtocol = 0xFF, .bMaxPacketSize0 = 64,
@@ -94,7 +116,11 @@ extern "C" uint8_t const *tud_descriptor_device_cb(void) {
   return (uint8_t const *)&dev;
 }
 
+#ifdef TDONGLE_S3
+uint16_t const *stringDescriptor(uint8_t index, uint16_t) {
+#else
 extern "C" uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t) {
+#endif
   static uint16_t buf[24];
   const char *s = nullptr;
   switch (index) {
@@ -110,17 +136,20 @@ extern "C" uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t) {
   return buf;
 }
 
+#ifndef TDONGLE_S3
 // minimal interface so USB.begin() has something to start with; the real descriptors are the overrides above
 static uint16_t dummyDescriptors(uint8_t *dst, uint8_t *itf) { (*itf)++; buildConfig(); memcpy(dst, cfgDesc + 9, cfgLen - 9); return cfgLen - 9; }
+#endif
 
 // ---------------------------------------------------------------- class driver
 static void drvInit(void) {}
 static void drvReset(uint8_t) { for (int i = 0; i < XI_MAX_IF; i++) { opened[i] = false; lastValid[i] = false; } }
 
 static uint16_t drvOpen(uint8_t rhport, tusb_desc_interface_t const *itf, uint16_t max_len) {
+  if (!trafficEnabled()) return 0;
   if (itf->bInterfaceClass != 0xFF || itf->bInterfaceSubClass != 0x5D || itf->bInterfaceProtocol != 0x01) return 0;
   uint8_t idx = itf->bInterfaceNumber;
-  if (idx >= XI_MAX_IF) return 0;
+  if (idx >= nIf || idx >= XI_MAX_IF || max_len <= itf->bLength) return 0;
   uint8_t const *p = (uint8_t const *)itf;
   p = tu_desc_next(p);   // class-specific descriptor (0x21 or 0x22)
   uint16_t len = sizeof(tusb_desc_interface_t) + p[0] + 2 * sizeof(tusb_desc_endpoint_t);
@@ -133,6 +162,7 @@ static uint16_t drvOpen(uint8_t rhport, tusb_desc_interface_t const *itf, uint16
 }
 
 static bool drvControl(uint8_t rhport, uint8_t stage, tusb_control_request_t const *req) {
+  if (!trafficEnabled()) return false;
   if (stage == CONTROL_STAGE_SETUP) {
     if (req->wLength == 0) return tud_control_status(rhport, req);
     return false;   // unknown data request: stall
@@ -141,6 +171,7 @@ static bool drvControl(uint8_t rhport, uint8_t stage, tusb_control_request_t con
 }
 
 static bool drvXfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t n) {
+  if (!trafficEnabled()) return true;  // discard a completion from the previous layout
   for (int i = 0; i < XI_MAX_IF; i++) {
     if (!opened[i]) continue;
     if (ep == epOut[i]) {
@@ -149,7 +180,7 @@ static bool drvXfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t n
         rumbleMsgs++;
         gip_rumble(cmd.slot, cmd.left, cmd.right, cmd.lt, cmd.rt);
       }
-      usbd_edpt_xfer(rhport, epOut[i], outBuf[i], sizeof(outBuf[i]));   // re-arm
+      if (trafficEnabled()) usbd_edpt_xfer(rhport, epOut[i], outBuf[i], sizeof(outBuf[i]));   // re-arm
       return true;
     }
     if (ep == epIn[i]) return true;
@@ -159,7 +190,12 @@ static bool drvXfer(uint8_t rhport, uint8_t ep, xfer_result_t result, uint32_t n
 
 // Debug log reader: vendor request 0xB0, wValue = 240-byte chunk number. The Arduino USB core routes every vendor-type
 // control request here (not to class drivers), so this is where it has to be answered.
+#ifdef TDONGLE_S3
+bool vendorRequest(uint8_t rhport, uint8_t stage, tusb_control_request_t const *req) {
+  if (!trafficEnabled()) return false;
+#else
 extern "C" bool tinyusb_vendor_control_request_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *req) {
+#endif
   if (req->bRequest == 0xB0 && req->bmRequestType_bit.direction == TUSB_DIR_IN) {
     if (stage != CONTROL_STAGE_SETUP) return true;
     static uint8_t chunk[240];
@@ -171,16 +207,9 @@ extern "C" bool tinyusb_vendor_control_request_cb(uint8_t rhport, uint8_t stage,
   return false;
 }
 
-static const usbd_class_driver_t xinputDriver = {drvInit, drvReset, drvOpen, drvControl, drvXfer, NULL};
-
-extern "C" usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
-  *driver_count = 1;
-  return &xinputDriver;
-}
-
 // ---------------------------------------------------------------- controller -> interface mapping and reports
 // Like a real console: the controller that connected first is player 1 (interface 0), the next is player 2, ...
-static void remap() {
+static int remap() {
   int8_t order[MAX_PADS]; int n = 0;
   for (int i = 0; i < MAX_PADS; i++) if (gip_pad(i).stage == PAD_READY) order[n++] = i;
   for (int a = 1; a < n; a++) {            // insertion sort by connect time
@@ -189,6 +218,11 @@ static void remap() {
     order[b + 1] = v;
   }
   for (int k = 0; k < XI_MAX_IF; k++) ifToSlot[k] = k < n ? order[k] : -1;
+#ifdef TDONGLE_S3
+  // Keep player one enumerated even while waiting for the first connection.
+  if (!n) return 1;
+#endif
+  return n > XI_MAX_IF ? XI_MAX_IF : n;
 }
 
 // radial stick deadzone: |v| below the threshold reads as centre, the rest is rescaled so full deflection stays full
@@ -239,33 +273,53 @@ static void build(uint8_t *r, const Pad &p) {
 }
 
 // ---------------------------------------------------------------- automatic layout
+#ifndef TDONGLE_S3
 enum { RE_IDLE, RE_DROPPED };
 static int reState = RE_IDLE;
 static uint32_t reAt = 0;
+static int pendCount = 1, pendStyle = 0;
+#endif
 static int wantVal = 0;
 static uint32_t wantSince = 0;
 
-static int pendCount = 1, pendStyle = 0;
 static volatile int styleRequest = -1;   // set from the UI task, consumed by hid_task() on the USB side
 
 // Step 1: unplug. The descriptors are only rebuilt after the pause, so the host can never read half-new data.
 static void applyLayout(int newCount, int newStyle) {
   evlog_add(newCount ? "USB re-plug: %d pad%s" : "USB unplugged: no pads", newCount, newCount == 1 ? "" : "s");
+#ifdef TDONGLE_S3
+  // Share detach timing, rumble shutdown and fresh-mount handling with
+  // output changes. hid_begin() recomputes the layout on reconnect.
+  tdongle::refreshLayout();
+#else
   pendCount = newCount;
   pendStyle = newStyle;
-  for (int i = 0; i < XI_MAX_IF; i++) { opened[i] = false; lastValid[i] = false; }
-  tud_disconnect();                      // the host sees the device unplugged ...
   reState = RE_DROPPED;
+  drvReset(0);
+  tud_disconnect();                      // the host sees the device unplugged ...
   reAt = millis();                       // ... and hid_task() plugs it back in after a short pause
+#endif
 }
 
 void hid_begin() {
+#ifndef TDONGLE_S3
   // GPIO43/44 are the UART pins; on the T-Embed Plus they are the nRF24 CE/CSN lines, so no UART there.
   if (!HAS_SCREEN) Serial.begin(115200);
+#endif
   Preferences pr;
   pr.begin("xbhid", true);
   style = pr.getUChar("xistyle", 0) & 1;
   pr.end();
+#ifdef TDONGLE_S3
+  // Radios keep running between profiles. Prepare the current player layout
+  // immediately, including players who joined while USB was unplugged.
+  drvReset(0);
+  nIf = remap();
+  wantVal = nIf;
+  styleRequest = -1;
+  wantSince = millis();
+  buildConfig();
+#else
   nIf = 1;
   buildConfig();
   tinyusb_enable_interface(USB_INTERFACE_CUSTOM, cfgLen - 9, dummyDescriptors);
@@ -280,6 +334,7 @@ void hid_begin() {
   USB.serialNumber("XB36");
   USB.usbAttributes(TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP);
   USB.begin();
+#endif
 }
 
 int xinput_style() { return style; }
@@ -294,27 +349,23 @@ void xinput_set_style(int st) {
 
 void hid_task() {
   uint32_t now = millis();
+#ifndef TDONGLE_S3
   if (reState == RE_DROPPED) {
     if (now - reAt > 900) {
       style = pendStyle;
       nIf = pendCount;
-      if (nIf > 0) { buildConfig(); tud_connect(); }   // new descriptors while unplugged, then plug back in
+      if (nIf > 0) buildConfig();
       reState = RE_IDLE; wantSince = now;              // nIf == 0: stay unplugged, nothing is emulated
+      if (nIf > 0) tud_connect();
     }
     return;
   }
+#endif
   if (styleRequest >= 0) { int st = styleRequest; styleRequest = -1; if (st != style) { applyLayout(nIf, st); return; } }
   if (nIf > 0 && !tud_mounted()) return;
 
-  // The number of emulated Xbox pads follows the number of connected controllers exactly: 0, 1, 2, ...
-  remap();
-  int ready = 0;
-  for (int i = 0; i < MAX_PADS; i++) if (gip_pad(i).stage == PAD_READY) ready++;
-  int want = ready > XI_MAX_IF ? XI_MAX_IF : ready;
-#ifdef TDONGLE_S3
-  // Keep player one enumerated even while waiting for the first connection.
-  if (!want) want = 1;
-#endif
+  // Follow the current player count within the profile's interface limits.
+  int want = remap();
   if (want != wantVal) { wantVal = want; wantSince = now; }
   if (want > nIf && now - wantSince > 1200) { applyLayout(want, style); return; }          // a controller appeared
   // A controller went away. Wait a few seconds so a brief radio dropout doesn't unplug a pad, and never pull the
@@ -362,4 +413,17 @@ bool hid_suspended() { return tud_suspended(); }
 bool hid_wake_host() { return tud_suspended() ? tud_remote_wakeup() : false; }
 uint32_t hid_reports_sent() { return sent; }
 uint32_t hid_rumble_msgs() { return rumbleMsgs; }
+
+#ifdef TDONGLE_S3
+}  // namespace usbXinput
+#endif
+
+extern "C" usbd_class_driver_t const *usbd_app_driver_get_cb(uint8_t *driver_count) {
+#ifdef TDONGLE_S3
+  using namespace usbXinput;
+#endif
+  static const usbd_class_driver_t xinputDriver = {drvInit, drvReset, drvOpen, drvControl, drvXfer, NULL};
+  *driver_count = 1;
+  return &xinputDriver;
+}
 #endif

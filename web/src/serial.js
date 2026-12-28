@@ -18,12 +18,13 @@ function number(field, low, high) {
 }
 
 function parseInfo(fields) {
-  const [, protocol, version, mixed, ble, xbox, nintendo, slots, map] = fields
-  if (fields.length !== 9 || protocol !== "1" || !version || !/^[A-Q]{16}$/.test(map)) {
+  const [, protocol, version, input, ble, xbox, nintendo, slots, map] = fields
+  if (fields.length !== 9 || !/^[12]$/.test(protocol) || !version || !/^[A-Q]{16}$/.test(map)) {
     throw new Error(upgrade)
   }
   return {
-    version, mixed: Boolean(number(mixed, 0, 1)), ble: Boolean(number(ble, 0, 1)),
+    protocol: Number(protocol), version, input: number(input, 0, protocol === "1" ? 1 : 2),
+    ble: Boolean(number(ble, 0, 1)),
     xbox: number(xbox, 0, 8), nintendo: number(nintendo, 0, 8), slots: number(slots, 1, 8),
     map: Array.from(map, c => c.charCodeAt(0) - 65),
   }
@@ -164,9 +165,10 @@ export async function connectUSB(onDisconnect, signal) {
     }
     if (line.startsWith("@E,")) throw new Error(verified ? line.slice(3) || "CrossPad rejected the command." : upgrade)
     try {
-      if (parse) return parse(line.split(","))
-      if (line !== (boot ? bootReply : command.slice(0, 2) + ",OK")) throw new Error(lost)
+      if (!parse && line !== (boot ? bootReply : command.slice(0, 2) + ",OK")) throw new Error(lost)
+      const result = parse?.(line.split(","))
       if (restarting) await shutdown()
+      return result
     } catch {
       const failure = new Error(verified ? lost : upgrade)
       await shutdown(failure)
@@ -198,11 +200,16 @@ export async function connectUSB(onDisconnect, signal) {
     throw error
   }
 
+  const protocol = hello.protocol
   return {
     close: () => shutdown(),
     async info() {
       if (closing) throw new Error(closed)
-      if (!hello) return request("@H", parseInfo)
+      if (!hello) return request("@H", fields => {
+        const profile = parseInfo(fields)
+        if (profile.protocol !== protocol) throw new Error(lost)
+        return profile
+      })
       const result = hello
       hello = null
       return result
@@ -223,9 +230,15 @@ export async function connectUSB(onDisconnect, signal) {
       hello = null
       return request("@M" + encoded)
     },
-    async modes(mixed, output) {
-      if (typeof mixed !== "boolean") throw new TypeError("Expected a mixed input switch.")
-      return request("@S" + Number(mixed) + index(output, 0, 2))
+    async modes(input, output) {
+      const command = "@S" + index(input, 0, protocol === 1 ? 1 : 2) + index(output, 0, protocol === 1 ? 2 : 3)
+      hello = null
+      return request(command, fields => {
+        if (fields.length !== 2) throw new Error(lost)
+        if (fields[1] === "OK") return "restart"
+        if (output === 0 && fields[1] === "LIVE") return "live"
+        throw new Error(lost)
+      })
     },
     async bootloader() {
       hello = null

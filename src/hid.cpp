@@ -1,23 +1,30 @@
 #include "config.h"
-#if !defined(XINPUT_MODE) && !defined(SWITCH2_MODE)
+#ifndef XINPUT_MODE
 #include "hid.h"
 #include "USB.h"
+#ifdef TDONGLE_S3
+#include "usb_profiles.h"
+#else
 #include "USBHID.h"
+#endif
 #include <Preferences.h>
 #include "pairing.h"
-#include "nintendo.h"
 #include "usb_rumble.h"
 #include "remap.h"
 
+USBCDC USBSerial;
+#ifdef TDONGLE_S3
+namespace usbHid {
+#else
+static USBHID hid;
 extern "C" bool tud_hid_n_ready(uint8_t instance);
 extern "C" bool tud_hid_n_report(uint8_t instance, uint8_t report_id, void const *report, uint16_t len);
 extern "C" bool tud_mounted(void);
 extern "C" bool tud_suspended(void);
 extern "C" bool tud_remote_wakeup(void);
+#endif
 
 #define DESC_PER_SLOT 112  // template is 109 bytes
-USBCDC USBSerial;
-static USBHID hid;
 static uint8_t desc[MAX_PADS * DESC_PER_SLOT];
 static uint16_t descLen = 0;
 static int nSlots = 4;
@@ -46,27 +53,64 @@ static uint16_t appendSlot(uint8_t *d, uint8_t id) {
       0x06, 0x00, 0xFF, 0x09, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00,              // output: 4 rumble bytes
       0x75, 0x08, 0x95, 0x04, 0x91, 0x02,
       0xC0};
+  static_assert(sizeof(tpl) <= DESC_PER_SLOT, "HID report descriptor too large");
   memcpy(d, tpl, sizeof(tpl));
   d[7] = id;
   return sizeof(tpl);
 }
 
+static void output(uint8_t id, const uint8_t *data, uint16_t len) {
+  usb_rumble::Command cmd;
+  if (!usb_rumble::hid(cmd, nSlots, id, data, len)) return;
+  rumbleMsgs++;
+  gip_rumble(cmd.slot, cmd.left, cmd.right, cmd.lt, cmd.rt);
+}
+
+#ifdef TDONGLE_S3
+// Match the original Arduino-ESP32 HID + CDC interfaces and endpoints. The
+// report length can change while detached if a fifth player joins.
+constexpr uint16_t configLength = TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + TUD_CDC_DESC_LEN;
+static uint8_t configuration[configLength];
+
+const uint8_t *configurationDescriptor() { return configuration; }
+const uint8_t *reportDescriptor() { return desc; }
+void setReport(uint8_t id, hid_report_type_t type, const uint8_t *data, uint16_t len) {
+  if (type && type != HID_REPORT_TYPE_OUTPUT) return;
+  // Interrupt OUT includes the ID. Control SET_REPORT supplies it separately.
+  if (!id && len) { id = *data++; --len; }
+  output(id, data, len);
+}
+
+void invalidate() { memset(lastValid, 0, sizeof lastValid); }
+
+bool needsSlots() {
+  for (int i = nSlots; i < MAX_PADS; ++i)
+    if (gip_pad(i).stage == PAD_READY) return true;
+  return false;
+}
+
+void hid_begin() {
+  // Reserve four on either input setting, then grow only when needed.
+  if (pairing_count() > nSlots) nSlots = pairing_count();
+  for (int i = nSlots; i < MAX_PADS; ++i)
+    if (gip_pad(i).stage == PAD_READY) nSlots = i + 1;
+  if (nSlots > MAX_PADS) nSlots = MAX_PADS;
+  descLen = 0;
+  for (int i = 0; i < nSlots; ++i) descLen += appendSlot(desc + descLen, i + 1);
+  const uint8_t cfg[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 3, 0, configLength, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 500),
+    TUD_HID_INOUT_DESCRIPTOR(0, 4, HID_ITF_PROTOCOL_NONE, descLen, 0x01, 0x81, 64, 1),
+    TUD_CDC_DESCRIPTOR(1, 5, 0x85, 64, 0x03, 0x84, 64)
+  };
+  static_assert(sizeof cfg == configLength, "Unexpected HID configuration size");
+  memcpy(configuration, cfg, sizeof cfg);
+  invalidate();
+}
+#else
 class XboxHidDevice : public USBHIDDevice {
  public:
   uint16_t _onGetDescriptor(uint8_t *buf) override { memcpy(buf, desc, descLen); return descLen; }
-  void _onOutput(uint8_t id, const uint8_t *b, uint16_t len) override {
-    usb_rumble::Command cmd;
-    if (!usb_rumble::hid(cmd, nSlots, id, b, len)) return;
-    rumbleMsgs++;
-    gip_rumble(cmd.slot, cmd.left, cmd.right, cmd.lt, cmd.rt);
-  }
-#ifdef TDONGLE_S3
-  // Arduino-ESP32 2.0.17 dispatches numbered control SET_REPORT writes
-  // here even for OUTPUT. This descriptor declares no feature reports.
-  void _onSetFeature(uint8_t id, const uint8_t *b, uint16_t len) override {
-    _onOutput(id, b, len);
-  }
-#endif
+  void _onOutput(uint8_t id, const uint8_t *b, uint16_t len) override { output(id, b, len); }
 };
 static XboxHidDevice dev;
 
@@ -77,11 +121,6 @@ void hid_begin() {
   p.end();
   nSlots = manual;
   if (pairing_count() > nSlots) nSlots = pairing_count();   // automatic: one USB gamepad per paired controller
-#ifdef TDONGLE_S3
-  // Keep room for live joins (including two separate Joy-Cons) without
-  // restarting both radios in the middle of a multiplayer session.
-  if (nintendo_enabled() && nSlots < 4) nSlots = 4;
-#endif
   if (nSlots < 1) nSlots = 1;
   if (nSlots > MAX_PADS) nSlots = MAX_PADS;
   descLen = 0;
@@ -92,19 +131,13 @@ void hid_begin() {
   hid.begin();
   USB.VID(0x303A);
   USB.PID(0x4010);
-#ifdef TDONGLE_S3
-  USB.productName("CrossPad");
-  USB.manufacturerName("T-Dongle-S3");
-  USB.usbAttributes(TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP);
-  USB.usbPower(500);
-#else
   USB.productName("Xbox Wireless Bridge");
   USB.manufacturerName("T-Embed");
   // Remote wakeup must be advertised in the configuration descriptor.
   USB.usbAttributes(TUSB_DESC_CONFIG_ATT_SELF_POWERED | TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP);
-#endif
   USB.begin();
 }
+#endif
 
 static uint8_t hatFrom(uint16_t b) {
   bool u = b & GIP_BTN_DUP, d = b & GIP_BTN_DDOWN, l = b & GIP_BTN_DLEFT, r = b & GIP_BTN_DRIGHT;
@@ -172,6 +205,11 @@ void hid_task() {
 
 int hid_slots() { return nSlots; }
 int hid_pad_slot(int idx) { return idx >= 0 && idx < nSlots ? idx : -1; }
+uint32_t hid_reports_sent() { return sent; }
+uint32_t hid_rumble_msgs() { return rumbleMsgs; }
+#ifdef TDONGLE_S3
+}  // namespace usbHid
+#else
 int hid_max_slots() { return MAX_PADS; }
 void hid_request_slots(int n) {
   if (n < 1) n = 1;
@@ -184,8 +222,7 @@ void hid_request_slots(int n) {
 bool hid_mounted() { return tud_mounted(); }
 bool hid_suspended() { return tud_suspended(); }
 bool hid_wake_host() { return tud_suspended() ? tud_remote_wakeup() : false; }
-uint32_t hid_reports_sent() { return sent; }
-uint32_t hid_rumble_msgs() { return rumbleMsgs; }
 int xinput_style() { return 0; }
 void xinput_set_style(int) {}
+#endif
 #endif

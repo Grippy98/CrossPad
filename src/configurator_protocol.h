@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "gip.h"
+#include "tdongle_controls.h"
 
 namespace configwire {
 // '@' through LF belongs entirely to the configurator. In particular, an
@@ -43,11 +44,11 @@ struct Command {
         }
         return true;
       case 'P': case 'S':
-        if (n != (op == 'P' ? 2 : 3) || (data[1] != '0' && data[1] != '1')) return false;
+        if (n != (op == 'P' ? 2 : 3) || data[1] < '0' || data[1] > (op == 'P' ? '1' : '2')) return false;
         value = data[1] - '0';
         if (op == 'P') return true;
-        slot = data[2] - '0';  // output partition
-        return slot <= 2;
+        slot = data[2] - '0';  // USB profile
+        return slot < tdongle::outputCount;
       case 'T': case 'V':
         if (n != (op == 'T' ? 2 : 3)) return false;
         slot = data[1] - '1';

@@ -5,6 +5,7 @@
 #include "radio.h"
 #include "ble.h"
 #include "nintendo.h"
+#include <atomic>
 #include <WiFi.h>
 #include "esp_wifi.h"
 #include "esp_timer.h"
@@ -16,6 +17,13 @@ extern "C" int ieee80211_raw_frame_sanity_check(int32_t a, int32_t b, int32_t c)
 extern "C" esp_err_t esp_wifi_internal_set_fix_rate(wifi_interface_t ifx, bool en, wifi_phy_rate_t rate);
 
 static QueueHandle_t evq;
+// Odd generations accept RX, even generations are stopped. A callback
+// already running on the Wi-Fi task can finish after a queue reset.
+#ifdef TDONGLE_S3
+static std::atomic<uint32_t> radioSession{0};
+#else
+static constexpr uint32_t radioSession = 1;
+#endif
 static volatile uint32_t qMax = 0;
 static RadioStats stats;
 static volatile uint8_t curCh = 1;
@@ -57,8 +65,9 @@ static int findSlot(const uint8_t *mac) {
   return -1;
 }
 
-static void push(RadioEventKind k, const uint8_t *mac, int8_t rssi, const uint8_t *data, int len) {
+static void push(uint32_t session, RadioEventKind k, const uint8_t *mac, int8_t rssi, const uint8_t *data, int len) {
   RadioEvent ev;
+  ev.session = session;
   ev.kind = k;
   memcpy(ev.mac, mac, 6);
   ev.channel = curCh;
@@ -72,6 +81,8 @@ static void push(RadioEventKind k, const uint8_t *mac, int8_t rssi, const uint8_
 }
 
 static void rxCb(void *buf, wifi_promiscuous_pkt_type_t) {
+  const uint32_t session = radioSession;
+  if (!(session & 1)) return;
   const wifi_promiscuous_pkt_t *p = (wifi_promiscuous_pkt_t *)buf;
   const uint8_t *d = p->payload;
   int len = p->rx_ctrl.sig_len;
@@ -139,20 +150,21 @@ static void rxCb(void *buf, wifi_promiscuous_pkt_type_t) {
     if (type == 2 && sub == 8) regLastSeq[slot] = seq;
   }
 
-  if (slot >= 0 && pendingTx[slot] && type == 2 && sub == 12) { pendingTx[slot] = false; push(EV_NULL, src, p->rx_ctrl.rssi, nullptr, 0); return; }
+  if (slot >= 0 && pendingTx[slot] && type == 2 && sub == 12) { pendingTx[slot] = false; push(session, EV_NULL, src, p->rx_ctrl.rssi, nullptr, 0); return; }
 
   if (type == 0 && (sub == 0 || sub == 2)) {
-    push(EV_ASSOC, src, p->rx_ctrl.rssi, nullptr, 0);
+    push(session, EV_ASSOC, src, p->rx_ctrl.rssi, nullptr, 0);
   } else if (type == 0 && sub == 7) {
     if (len >= 24 + 2 + 4 && d[24] == 0x70 && d[25] == 0x01 && !retry)
-      push(EV_PAIRREQ, src, p->rx_ctrl.rssi, nullptr, 0);
+      push(session, EV_PAIRREQ, src, p->rx_ctrl.rssi, nullptr, 0);
   } else if (type == 2 && sub == 8) {
     // payload starts after the 26-byte QoS header, minus the 4-byte FCS
-    push(EV_GIP, src, p->rx_ctrl.rssi, d + 26, len - 26 - 4);
+    push(session, EV_GIP, src, p->rx_ctrl.rssi, d + 26, len - 26 - 4);
   }
 }
 
 static bool rawTx(uint8_t *f, int n) {
+  if (!(radioSession & 1)) return false;
   f[22] = (txSeq << 4) & 0xff;
   f[23] = (txSeq >> 4) & 0xff;
   txSeq = (txSeq + 1) & 0xfff;
@@ -208,6 +220,8 @@ static void setChannel(uint8_t ch) {
   esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
 }
 
+static bool startRadio();
+
 void radio_begin() {
   evq = xQueueCreate(64, sizeof(RadioEvent));
   WiFi.mode(WIFI_STA);
@@ -215,14 +229,14 @@ void radio_begin() {
   esp_wifi_deinit();
   wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
   cfg.ampdu_tx_enable = 0;  // needed to force a fixed OFDM rate
+#ifdef TDONGLE_S3
+  // All input modes share the same radio configuration. Reserve space
+  // for BLE links and the 25 KiB LCD canvas even on an Xbox-only boot.
+  cfg.static_rx_buf_num = 12;
+  cfg.dynamic_rx_buf_num = 24;
+#else
   cfg.static_rx_buf_num = 24;    // promiscuous mode on a busy band: more RX buffers so frames are not dropped after being ACKed
   cfg.dynamic_rx_buf_num = 64;
-#ifdef TDONGLE_S3
-  // Leave internal memory for BLE link buffers and the 25 KiB LCD canvas.
-  if (nintendo_mixed()) {
-    cfg.static_rx_buf_num = 12;
-    cfg.dynamic_rx_buf_num = 24;
-  }
 #endif
   esp_wifi_init(&cfg);
   esp_wifi_set_storage(WIFI_STORAGE_RAM);
@@ -237,25 +251,63 @@ void radio_begin() {
   ap.ap.max_connection = 1;
   ap.ap.beacon_interval = 100;
   esp_wifi_set_config(WIFI_IF_AP, &ap);
-  esp_wifi_start();
+#ifdef TDONGLE_S3
+  scanning = false;
+  if (xbox_enabled()) radio_set_enabled(true);
+#else
+  startRadio();
+#endif
+}
+
+static bool startRadio() {
+  if (!evq || esp_wifi_start() != ESP_OK) return false;
   // With Bluetooth running, 'no power save' aborts inside the Wi-Fi/Bluetooth coexistence code (pm_set_sleep_type); an AP
   // never power-saves anyway, so the call is simply skipped then.
-#ifdef TDONGLE_S3
-  if (!nintendo_mixed()) esp_wifi_set_ps(WIFI_PS_NONE);
-#else
+#ifndef TDONGLE_S3
   if (ble_state() == BLE_OFF) esp_wifi_set_ps(WIFI_PS_NONE);
 #endif
-  esp_wifi_set_max_tx_power(44);   // ~11 dBm: plenty for a controller at arm's length, easier on a USB-powered board
+  esp_wifi_set_max_tx_power(txPower);
   esp_wifi_set_promiscuous_rx_cb(rxCb);
   wifi_promiscuous_filter_t flt = {.filter_mask = WIFI_PROMIS_FILTER_MASK_ALL};
   esp_wifi_set_promiscuous_filter(&flt);
-  esp_wifi_set_promiscuous(true);
+  if (esp_wifi_set_promiscuous(true) != ESP_OK) {
+    esp_wifi_stop();
+    return false;
+  }
   radio_set_filter(1);                      // management + data only: far fewer callbacks on a busy band
   esp_wifi_internal_set_fix_rate(WIFI_IF_AP, true, WIFI_PHY_RATE_6M);
   setChannel(SCAN_CHANNELS[0]);
+  return true;
 }
 
+#ifdef TDONGLE_S3
+bool radio_set_enabled(bool on) {
+  if (on == bool(radioSession & 1)) return true;
+  if (on) {
+    if (!startRadio()) return false;
+    xQueueReset(evq);
+    ++radioSession;
+    scanning = true;
+  } else {
+    // Stop the AP as well as our own scans and beacons. The Wi-Fi driver
+    // remains initialized so resuming Xbox input leaves BLE links intact.
+    ++radioSession;
+    esp_wifi_set_promiscuous(false);
+    if (esp_wifi_stop() != ESP_OK) {
+      esp_wifi_set_promiscuous(true);
+      ++radioSession;
+      return false;
+    }
+    pairFlag = false;
+    scanning = false;
+    xQueueReset(evq);
+  }
+  return true;
+}
+#endif
+
 void radio_tick() {
+  if (!(radioSession & 1)) return;
   static uint32_t lastBeacon = 0, lastHop = 0;
   static int idx = 0;
   uint32_t now = millis();
@@ -272,11 +324,17 @@ void radio_tick() {
 }
 
 uint32_t radio_queue_max() { uint32_t m = qMax; qMax = 0; return m; }
-bool radio_poll(RadioEvent &ev) { return xQueueReceive(evq, &ev, 0) == pdTRUE; }
+bool radio_poll(RadioEvent &ev) {
+  const uint32_t session = radioSession;
+  if (!(session & 1) || !evq) return false;
+  while (xQueueReceive(evq, &ev, 0) == pdTRUE)
+    if (ev.session == session) return true;
+  return false;
+}
 
 void radio_register(int slot, const uint8_t *mac) {
   if (slot < 0 || slot >= MAX_PADS) return;
-  if (!mac) { regUsed[slot] = false; return; }
+  if (!mac) { regUsed[slot] = false; pendingTx[slot] = false; return; }
   regUsed[slot] = false;
   memcpy(regMac[slot], mac, 6);
   regLastRx[slot] = millis();
@@ -344,7 +402,7 @@ void radio_set_filter(int mode) {
 int radio_filter() { return filterMode; }
 uint32_t radio_lost_frames(int slot) { return lostFrames[slot]; }
 uint32_t radio_rx_frames(int slot) { return rxFramesPad[slot]; }
-void radio_set_pairing(bool on) { pairFlag = on; }
+void radio_set_pairing(bool on) { pairFlag = on && (radioSession & 1); }
 bool radio_pairing() { return pairFlag; }
 uint8_t radio_channel() { return curCh; }
 bool radio_scanning() { return scanning; }

@@ -4,6 +4,7 @@ import { setImmediate as turn } from "node:timers/promises"
 import { closeOnExit, connectUSB } from "../src/serial.js"
 
 const hello = "@H,1,0.2.0-beta.1,1,1,2,0,4,ABCDEFGHIJKLMNOP\n"
+const hello2 = input => `@H,2,dev,${input},${Number(input !== 0)},2,0,4,ABCDEFGHIJKLMNOP\n`
 const state = "@T,1,5,32,0,-61,3,128,17,1,-2,3,4,200,0\n"
 
 function mockPort(t, respond = () => {}) {
@@ -62,7 +63,7 @@ test("opens from the click, recognizes fragmented serial lines and decodes the f
   assert.deepEqual(port.options, { baudRate: 115200 })
   const info = await client.info()
   assert.deepEqual(info, {
-    version: "0.2.0-beta.1", mixed: true, ble: true, xbox: 2, nintendo: 0, slots: 4,
+    protocol: 1, version: "0.2.0-beta.1", input: 1, ble: true, xbox: 2, nintendo: 0, slots: 4,
     map: Array.from({ length: 16 }, (_, i) => i),
   })
   assert.deepEqual(await client.info(), info)
@@ -90,17 +91,95 @@ test("serializes mutations behind a poll, recovers from @E and expects the mode 
   const results = Promise.all([
     client.poll(1), client.pair(true), client.pair(false),
     assert.rejects(client.motor(8, 3), /Player is offline/),
-    client.motor(1, 0), client.map(mapping), client.modes(true, 0),
+    client.motor(1, 0), client.map(mapping), client.modes(1, 0),
   ])
   await turn()
   assert.deepEqual(port.writes, ["@H\n", "@T1\n"])
   port.rx("USB mounted\n" + state)
-  await results
+  assert.equal((await results).at(-1), "restart")
   assert.deepEqual(port.writes, ["@H\n", "@T1\n", "@P1\n", "@P0\n", "@V83\n", "@V10\n", "@MABCDEFGHIJKLMNOQ\n", "@S10\n"])
   await assert.rejects(client.poll(1), /closed/)
   assert.deepEqual(errors, [])
   checkClosed(port)
 })
+
+test("live HID input changes refresh the profile and keep polling on the same port", async t => {
+  let input = 1
+  const port = mockPort(t, (command, p) => {
+    if (command === "@H\n") p.rx(hello2(input))
+    else if (command === "@T1\n") p.rx(state)
+    else {
+      input = Number(command[2])
+      p.rx("@S,LI")
+      p.rx("VE\r\n")
+    }
+  })
+  const client = await connectUSB(assert.fail)
+  // Even an unread initial @H must be invalidated by a mode switch.
+  for (const selection of [2, 0, 1]) {
+    assert.equal(await client.modes(selection, 0), "live")
+    const profile = await client.info()
+    assert.equal(profile.protocol, 2)
+    assert.equal(profile.input, selection)
+    assert.equal(profile.ble, selection !== 0)
+    assert.equal((await client.poll(1)).mask, 5)
+    assert.equal(port.closed, 0)
+  }
+  assert.deepEqual(port.writes, ["@H\n", "@S20\n", "@H\n", "@T1\n", "@S00\n", "@H\n", "@T1\n", "@S10\n", "@H\n", "@T1\n"])
+  await client.close()
+  checkClosed(port)
+})
+
+for (const output of [0, 1, 2]) {
+  test(`@S,OK still closes USB for output ${output} even before the device detaches`, async t => {
+    const port = mockPort(t, (command, p) => p.rx(command === "@H\n" ? hello : "@S,OK\n"))
+    const client = await connectUSB(assert.fail)
+    assert.equal(await client.modes(0, output), "restart")
+    await assert.rejects(client.info(), /closed/)
+    checkClosed(port)
+  })
+}
+
+for (const output of [1, 2, 3]) {
+  test(`protocol 2 accepts BLE only with USB output ${output} and closes on @S,OK`, async t => {
+    const port = mockPort(t, (command, p) => p.rx(command === "@H\n" ? hello2(2) : "@S,OK\n"))
+    const client = await connectUSB(assert.fail)
+    assert.equal((await client.info()).input, 2)
+    await assert.rejects(client.modes(3, output), RangeError)
+    await assert.rejects(client.modes(2, 4), RangeError)
+    assert.equal(await client.modes(2, output), "restart")
+    assert.deepEqual(port.writes, ["@H\n", `@S2${output}\n`])
+    checkClosed(port)
+  })
+}
+
+test("a rejected BLE mode change keeps the existing connection and input", async t => {
+  const port = mockPort(t, (command, p) => p.rx(command === "@H\n" ? hello2(0) : "@E,Bluetooth unavailable\n"))
+  const client = await connectUSB(assert.fail)
+  await assert.rejects(client.modes(2, 0), /Bluetooth unavailable/)
+  assert.equal((await client.info()).input, 0)
+  assert.equal(port.closed, 0)
+  await client.close()
+  checkClosed(port)
+})
+
+for (const reply of [hello2(2).replace("@H,2,", "@H,1,"), hello2(3)]) {
+  test(`rejects an out-of-range input mode on protocol ${reply[3]}`, async t => {
+    const port = mockPort(t, (_, p) => p.rx(reply))
+    await assert.rejects(connectUSB(assert.fail), /firmware/)
+    assert.deepEqual(port.writes, ["@H\n"])
+    checkClosed(port)
+  })
+}
+
+for (const [output, reply] of [[1, "@S,LIVE"], [2, "@S,LIVE"], [0, "@S,LIVE,extra"]]) {
+  test(`rejects unexpected ${reply} for output ${output}`, async t => {
+    const port = mockPort(t, (command, p) => p.rx(command === "@H\n" ? hello : reply + "\n"))
+    const client = await connectUSB()
+    await assert.rejects(client.modes(1, output), /Lost contact/)
+    checkClosed(port)
+  })
+}
 
 test("bootloader waits for the current poll and exact firmware confirmation, then releases USB", async t => {
   const port = mockPort(t, (command, p) => {
@@ -178,7 +257,8 @@ test("invalid arguments cannot send console characters or target a different pla
   const client = await connectUSB(assert.fail)
   for (const request of [
     client.poll(0), client.motor(9, 1), client.motor(1, 4), client.map([1]),
-    client.map(Array(16).fill(17)), client.map(Array(16)), client.pair("@X"), client.modes(false, 3),
+    client.map(Array(16).fill(17)), client.map(Array(16)), client.pair("@X"), client.modes(0, 3),
+    client.modes(2, 0), client.modes(2, 1), client.modes(true, 0), client.modes("1", 0),
   ]) await assert.rejects(request)
   assert.deepEqual(port.writes, ["@H\n"])
   await client.close()
@@ -197,7 +277,7 @@ test("legacy firmware receives only the safe handshake and times out cleanly", a
 })
 
 test("unsupported protocol versions fail before any other command", async t => {
-  const port = mockPort(t, (_, p) => p.rx(hello.replace("@H,1,", "@H,2,")))
+  const port = mockPort(t, (_, p) => p.rx(hello.replace("@H,1,", "@H,3,")))
   await assert.rejects(connectUSB(assert.fail), /firmware/)
   assert.deepEqual(port.writes, ["@H\n"])
   checkClosed(port)

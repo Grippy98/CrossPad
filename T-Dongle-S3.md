@@ -4,7 +4,9 @@
 
 In **Mixed** mode, CrossPad receives Xbox One and Xbox Series controllers over native Xbox Wireless and scans for Switch 2 Pro Controllers and individual Joy-Con 2 controllers over Bluetooth LE. Both radios share one antenna. **Nintendo input and mixed multiplayer are experimental.** Joy-Con 2 pairing can complete without a usable input stream. See [test results](#what-was-verified).
 
-**USB output** is a separate setting. Choose USB HID or Windows XInput for multiple players. The Switch 2 Pro output presents just one wired controller to a console. No PC helper is needed for normal play.
+**USB output** determines how the host sees CrossPad. Choose USB HID or Windows XInput for multiple players. Each Nintendo output presents one wired gamepad.
+
+The web installer serves [v0.2.0-beta.1](https://github.com/Grippy98/CrossPad/releases/tag/v0.2.0-beta.1). It restarts when you change modes. For live switching, BLE-only input and wired output to the original Switch, [build from main](#build-and-test). These changes still need a hardware check.
 
 This build targets the [standard 16 MB T-Dongle-S3](https://github.com/Xinyuan-LilyGO/T-Dongle-S3/blob/main/docs/en/t-dongle-s3/REAMDE.MD) with the 160 × 80 ST7735 display. The Plus, Dual, 4 MB and T-Embed boards are outside the tested configuration.
 
@@ -29,12 +31,12 @@ The site checks the downloaded image, embedded partition table and application r
 
 1. [Install or update CrossPad](#flash-firmware-in-the-browser) to **v0.2.0-beta.1 or later**. Plug in the dongle and tap BOOT with the display lit until **USB HID** appears. Only this mode provides the configuration port. Close serial monitors and the pairing helper.
 2. Open the [CrossPad configurator](https://grippy98.github.io/CrossPad/) in desktop Chrome or Edge. Choose **Pair controller** from any tab to begin pairing, or **Connect USB** to configure without starting pairing. If disconnected, select **CrossPad** (`303A:4010`) in the [Web Serial](https://developer.chrome.com/docs/capabilities/serial) picker. The page verifies the dongle before sending pairing commands. Controller data and settings stay on your computer and dongle.
-3. **Pair controller** opens a 60-second window. Hold **Pair** on Xbox until its light flashes quickly. For Switch 2 controllers, check **Mixed** and **Bluetooth LE** in **Device settings**, then hold **SYNC** until the player lights cycle. Pair each Joy-Con 2 separately. The page shows the remaining time and reports each new controller’s name and player number. **Controller test** selects the new player. Choose **Stop pairing** to close the window early.
+3. **Pair controller** opens a 60-second window. Hold **Pair** on Xbox until its light flashes quickly. For Switch 2 controllers, choose **Mixed** or **BLE only** and check **Bluetooth LE** in **Device settings**, then hold **SYNC** until the player lights cycle. Pair each Joy-Con 2 separately. The page shows the remaining time and reports each new controller’s name and player number. **Controller test** selects the new player. Choose **Stop pairing** to close the window early.
 4. **Controller test** lets you select the player and see physical buttons, sticks, triggers, battery, signal and input reports per second. LB and RB light independently of LT and RT. Trigger bars show how far each trigger is pressed. Select a motor to pulse an Xbox grip or trigger for about half a second. In the Joy-Con 2 pair view the other half appears beside the selected player. Each remains a separate gamepad. The numerical readings follow the selected player.
 5. **Button mapping** lets you click a control or choose an assignment from the list. **Swap A/B** exchanges the first two assignments. Press it again to undo. **Reset to default** prepares the original layout. **Save mapping** writes the shared layout and checks it by reading it back. Changes take effect immediately and survive restart.
-6. **Device settings** shows the installed firmware version, saved controller counts and Bluetooth LE status. Choose Mixed or Xbox only and select USB HID, XInput or Switch 2 Pro. **Apply and restart** disconnects USB. To make further changes, return to USB HID with BOOT and connect again.
+6. **Device settings** shows the installed firmware, saved controllers and available modes. **Apply input mode** keeps the serial connection open on the development firmware. **Apply modes** changes USB output and closes the port. Tap BOOT until USB HID returns, then reconnect to configure again.
 
-The map applies to **all controllers and all three outputs**. It changes the 16 digital buttons, including stick clicks, D-pad and Guide. Sticks and triggers retain their analog values. Nintendo labels show the corresponding Xbox position in parentheses. The Switch 2 USB output subsequently converts Xbox positions to Nintendo positions. XInput has no Share output. The Nintendo C button is shown for orientation only.
+The map applies to **all controllers and USB outputs**. It changes the 16 digital buttons, including stick clicks, D-pad and Guide. Sticks and triggers retain their analog values. Nintendo labels show the corresponding Xbox position in parentheses. Both Nintendo outputs translate Xbox button positions to Nintendo positions. XInput has no Share output. The Nintendo C button is shown for orientation only.
 
 **Disconnect** releases the serial port for another app. Closing the tab or window, refreshing or navigating away also initiates release. Switching tabs and minimizing the browser keep the connection active. A browser may remember permission for this site even after the port is closed.
 
@@ -43,7 +45,7 @@ Without a controller connected, use the preview selector to inspect the layouts.
 ## Start playing
 
 1. Plug in the dongle **with BOOT released**. It starts in the **last saved mode**, even after losing USB power. A fresh installation starts in USB HID with MIXED input.
-2. **Tap BOOT while the screen is lit** to cycle through USB HID → XInput → Switch 2 Pro → USB HID. The dongle saves the selection before restarting. Wait until the new mode appears before unplugging. Waking the screen and pairing leave the saved mode alone.
+2. **Tap BOOT while the screen is lit** to cycle through USB HID → XInput → Switch 2 Pro → Switch → USB HID. The published firmware skips Switch. Wait for the selected mode to appear before unplugging.
 3. **Hold BOOT for 1.5 seconds and release when the display says “Release now.”** The blue light and countdown indicate a 60-second pairing window. Repeat the hold to cancel.
 4. Put each controller in pairing mode near the dongle. You can add several during one countdown in MIXED mode. Allow a few seconds for each to finish connecting.
    - **Xbox** — Hold the small Pair button until the Xbox light flashes quickly.
@@ -51,7 +53,17 @@ Without a controller connected, use the preview selector to inspect the layouts.
    - **Joy-Con 2** — Hold SYNC on the inner edge of each half separately until its lights cycle. Hold the controller sideways with the SL and SR buttons on top.
 5. Once the countdown ends, check the display for player numbers. Repeat the 1.5-second hold to end the window early. Wake a previously saved controller to reconnect. If a Nintendo controller has since been paired to another host, repeat the SYNC procedure.
 
-Changing modes disconnects USB briefly and restarts the radio. Choose a mode before starting a game. To switch between MIXED and **Xbox only**, hold BOOT for **5 seconds** and release before 8 seconds. The choice persists independently of USB output. A 10-second hold enters the firmware downloader.
+On the development firmware, changing USB output briefly disconnects the USB device while the wireless connections stay active. Some games need to be reopened after the change. Changing input keeps the current USB profile. XInput may reconnect USB if the number of players changes.
+
+Hold **BOOT for 5 seconds** and release before 8 seconds to select the next input. The screen shows the next setting before you release. Holding for 10 seconds enters the bootloader.
+
+| Input in BOOT order | Active controllers |
+|---|---|
+| Mixed | Xbox Wireless and Switch 2 over Bluetooth LE |
+| Xbox only | Xbox Wireless. Bluetooth scanning stops. |
+| BLE only | Switch 2 Pro and Joy-Con 2. Xbox Wireless stops. Available on `main`. |
+
+Controllers on a disabled radio disconnect. CrossPad keeps their pairings so you can reconnect them when you switch back.
 
 ### Mixed play
 
@@ -70,18 +82,16 @@ python3 tools/pair_tdongle.py
 
 The helper recognizes **CrossPad** and the earlier **Xbox Wireless Bridge** USB product name. If you have several dongles connected, specify the serial port with `--port PORT`.
 
-Use the Pair or SYNC steps above. The helper opens pairing over the serial console and exits after the first new controller connects. In Mixed mode the window stays open until the countdown expires or you cancel it. Saved controllers work in all three modes. XInput and Switch 2 Pro have no serial console, so use BOOT to pair in those modes.
+Use the Pair or SYNC steps above. The helper exits after the first new controller connects. In Mixed and BLE-only modes the window stays open until the countdown expires or you cancel it. Use BOOT to pair when USB HID is unavailable.
 
 ## Status display
 
 The screen and RGB light turn off after **30 seconds without a button press**. Controller input continues without waking the screen. The first short tap wakes the screen without switching modes. A long press from sleep can still start pairing. The pairing window continues while the screen is off.
 
-![Simulated waiting, pairing, XInput and Switch 2 Pro screens on a T-Dongle-S3](docs/tdongle/board-previews.svg)
-
-These previews use the firmware's drawing code and simulated controller readings on [LILYGO’s product photo](https://lilygo.cc/cdn/shop/files/T-Dongle-LILYGO_2.jpg?v=1706175550). [View the LCD frames at full size](docs/tdongle/status.png).
+![CrossPad waiting, pairing and player screens on a T-Dongle-S3](docs/tdongle/board-previews.svg)
 
 - The top line shows the selected mode and the host USB state. USB OK means the host configured the device. It does not guarantee a game accepted it.
-- The count covers all ready controllers. MIXED shows the controller type beside each player. XBOX means only Xbox Wireless is enabled. BLE OFF indicates a Bluetooth startup problem. The saved count while waiting includes remembered controllers for the current input mode.
+- The count covers all ready controllers. MIXED, XBOX and BLE ONLY show which inputs are active. The saved count includes remembered controllers for that input mode.
 - Each row shows the USB player number, approximate wireless input reports per second, signal bars (also dBm in Xbox only) and a four-level battery gauge. A dash in the signal or battery field means the reading is unavailable. A player marked `--` has no USB slot. With more than two controllers, the page changes every three seconds.
 - The Xbox radio channel is shown when the data fits on one page. A less negative signal is stronger. The rate counts input packets received from the controller. It is independent of USB polling and end-to-end latency.
 
@@ -89,11 +99,14 @@ These previews use the firmware's drawing code and simulated controller readings
 
 | Mode | Intended host | Behavior |
 |---|---|---|
-| USB HID | macOS, Linux, general gamepad support | Mixed mode provides four initial HID report IDs. Hosts may group these into a single device. Adding a player beyond the current layout can restart the dongle. |
+| USB HID | macOS, Linux, general gamepad support | On `main`, starts with at least four report IDs. Adding a player beyond the current layout reconnects USB. Hosts may group players into one device. |
 | XInput | Windows | Xbox 360-style USB gamepad. Keeps the first player visible when disconnected. Up to four interfaces. Adding or removing players can briefly reconnect USB. Multiplayer is experimental. |
-| Switch 2 Pro | Nintendo Switch 2 dock | Experimental wired Pro Controller 2 input. One controller drives the USB device at a time. |
+| Switch 2 Pro | Nintendo Switch 2 dock | One wired Pro Controller 2, experimental. |
+| Switch (wired) | Original Nintendo Switch dock | One wired USB gamepad, experimental. Available on `main`. |
 
-In Switch 2 Pro output mode, use **Controllers → Change Grip/Order** and press **LB + RB**. The first ready controller keeps the slot until it disconnects. Buttons follow physical positions. Xbox A/B/X/Y become Nintendo B/A/Y/X. Menu and View become + and −. Xbox becomes Home. Share maps to Capture when present and decoded. LT and RT become digital ZL and ZR at approximately 25% travel.
+For the original Switch, select **Switch (wired)** in Device settings or tap BOOT until **SWITCH** appears. Plug CrossPad into a USB port on the dock. Open **Controllers → Change Grip/Order** and press **LB + RB** on the connected controller. For a Switch 2 dock, select **Switch 2 Pro** instead.
+
+Both Nintendo profiles keep the first ready player until that player disconnects. Xbox A/B/X/Y map by position to Nintendo B/A/Y/X. Menu and View become + and −. Xbox becomes Home and Share becomes Capture when available. LT and RT act as digital ZL and ZR at about 25% travel. Neither profile provides motion or rumble.
 
 Switch 2 Pro output does not implement motion, C, GL/GR, NFC, headset audio or console wake. The Xbox radio can miss input reports. Controller firmware and radio conditions can affect results.
 
@@ -121,9 +134,11 @@ python3 tools/rumble.py --player 1 --pattern motors
 
 The first test pulses both grips twice. The second pulses each grip and then each trigger, left before right. Use `--serial SERIAL` to select among several dongles. HID applications need to send the report above. Browsers and games may only support vibration on recognized controller models. The HID serial console also accepts `v` for a short grip test on all connected Xbox controllers. The `s` command reports USB output counts, radio submissions and errors. These counters alone cannot confirm physical vibration.
 
-Windows XInput supports two grip motors through its normal output packet. No Windows game has been tested. Switch 2 USB output and Nintendo BLE controllers do not support rumble in this build.
+Windows XInput supports two grip motors through its normal output packet. No Windows game has been tested. Nintendo USB outputs and Nintendo BLE controllers do not support rumble in this build.
 
 ## What was verified
+
+The `0.2.0-beta.3-dev` build passes host tests for input changes, USB detach timing and original Switch descriptors, mappings and player handoff. Live mode changes, radio continuity and console recognition still need hardware testing. The results below are from earlier firmware.
 
 On the development builds following v0.2.0-beta.1, both Joy-Con 2 halves completed enrollment and were remembered alongside an Xbox controller. During reconnection tests the dongle timed out before receiving a usable input report. **Saved Switch 2** counts stored pairings, while **Connected** counts controllers sending usable input. The latest changes to the Bluetooth link and report rate still need testing with the controllers.
 
@@ -176,7 +191,7 @@ esptool --chip esp32s3 --port PORT --before no-reset --after no-reset write-flas
 esptool --chip esp32s3 --port PORT --before no-reset --after watchdog-reset verify-flash 0x0 CrossPad-T-Dongle-S3.bin
 ```
 
-3. If it remains in the bootloader, unplug it and reinsert without pressing BOOT. In HID mode the firmware advertises **CrossPad** and a serial console. The letter `s` prints live status at 115200 baud. XInput and Switch 2 omit USB serial.
+3. If it remains in the bootloader, unplug it and reinsert without pressing BOOT. In HID mode the firmware advertises **CrossPad** and a serial console. The letter `s` prints live status at 115200 baud. Only USB HID offers the serial console.
 
 ## Build and test
 
@@ -191,6 +206,7 @@ tools/test_nintendo_input.sh
 tools/test_nintendo_protocol.sh
 tools/test_mixed.sh
 tools/test_usb_rumble.sh
+tools/test_switch_wired.sh
 python3 tools/test_rumble.py
 python3 tools/test_switch2.py
 python3 tools/pack_tdongle.py
@@ -198,7 +214,9 @@ python3 tools/pack_tdongle.py
 
 The packer checks the ESP32-S3 image headers and digests, verifies mode tags and offsets, and compares every byte after merging. It writes `CrossPad-T-Dongle-S3.bin`, `CrossPad-T-Dongle-S3-apps.bin`, `partitions.bin` and `SHA256SUMS` under `dist/tdongle-s3/`. The host display checks render simulated screens in `.pio/tdongle-tests/`.
 
-The three 3 MiB app slots begin at `0x10000`, `0x310000` and `0x610000`. They share NVS. The ESP-IDF boot selector validates the next image and persists the selection before restarting. If a tag is missing or the next image is invalid, the bridge keeps the current mode. All app slots are in use, so generic OTA tools would overwrite another mode.
+The 3 MiB app slots start at `0x10000`, `0x310000` and `0x610000`. Each now contains all four USB profiles. On the first boot after upgrading from an older release, the existing boot slot selects HID, XInput or Switch 2 Pro. Subsequent changes save the output in NVS. The input setting and pairings are stored separately. Switching output detaches USB for 300 ms before reconnecting. The host may take longer to recognize it.
+
+Installing an older release over this build restores that release’s boot-slot selection. Older releases cannot represent BLE only or original Switch output.
 
 For the [web installer tests](web/README.md#development), run `npm ci`, `npm run firmware` and `npm test` in `web/` with Node.js 24. Staging checks the pinned release, including the version reported by the HID application. If the local images differ, staging downloads the published release from GitHub.
 
@@ -206,4 +224,5 @@ For the [web installer tests](web/README.md#development), run `npm ci`, `npm run
 
 - [LILYGO LCD](https://github.com/Xinyuan-LilyGO/T-Dongle-S3/blob/main/examples/lcd/lcd.ino) uses SPI clock 5, MOSI 3, select 4, data/command 2, reset 1 and active-low backlight 38. The display task consumes snapshots separately from controller processing. [APA102](https://github.com/Xinyuan-LilyGO/T-Dongle-S3/blob/main/examples/led/led.ino) uses data 40 and clock 39. BOOT is GPIO0.
 - The Xbox Wireless, HID and XInput base is [hiuih’s T-Embed Xbox Wireless Bridge, commit 6ec0420](https://github.com/hiuih/tembed-xbox-wireless-bridge/tree/6ec042085fa60e2e88e849bb5fd97790f99f8b34), based on xone and xow.
+- The original Switch wired profile uses [GP2040-CE USB descriptors](third_party/Switch/README.md).
 - Switch 2 USB support adapts [PadBridge-S3](https://github.com/ghkjgod/PadBridge-S3) and [PicoSwitch2](https://github.com/notsosaelin/PicoSwitch2). See the [attributions and licenses](third_party/Switch2/README.md).

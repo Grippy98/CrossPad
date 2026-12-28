@@ -1,7 +1,7 @@
 // T-Dongle-S3 board backend. This replaces the T-Embed encoder, ring and UI.
 #ifdef TDONGLE_S3
 #include "config.h"
-#include "configurator.h"
+#include "tdongle_usb.h"
 #include "bootguard.h"
 #include "dlog.h"
 #include "hid.h"
@@ -13,28 +13,9 @@
 #include "tdongle_ui.h"
 #include <Adafruit_ST7735.h>
 #include <SPI.h>
-#include <esp_ota_ops.h>
 #include <freertos/queue.h>
 
-extern "C" bool tud_disconnect(void);
-
 using namespace tdongle;
-#if defined(SWITCH2_MODE)
-static constexpr Mode current = Mode::Switch2;
-#define USB_TAG "SWITCH2"
-#elif defined(XINPUT_MODE)
-static constexpr Mode current = Mode::XInput;
-#define USB_TAG "XINPUT"
-#else
-static constexpr Mode current = Mode::Hid;
-#define USB_TAG "HID"
-#endif
-
-// ESP-IDF's linker places this after esp_app_desc_t in segment 0. The packer
-// checks all three tags too. Refuse a stale or unrelated app in the next slot.
-#define TAG_PREFIX "TD-S3:XBOX:1:"
-extern "C" const char tdongle_app_tag[] __attribute__((section(".rodata_custom_desc"), used))
-    = TAG_PREFIX USB_TAG;
 
 static Controls button;
 static QueueHandle_t frames;
@@ -42,41 +23,8 @@ static uint32_t errorAt, flashAt, flashColor;
 static uint16_t flashDuration;
 static bool showError, forceRefresh;
 
-static bool selectMode(Mode mode) {
-  static const char *const tags[] = {TAG_PREFIX "HID", TAG_PREFIX "XINPUT", TAG_PREFIX "SWITCH2"};
-  const uint8_t index = static_cast<uint8_t>(mode);
-  const auto type = static_cast<esp_partition_subtype_t>(ESP_PARTITION_SUBTYPE_APP_OTA_0 + index);
-  const esp_partition_t *target = esp_partition_find_first(ESP_PARTITION_TYPE_APP, type, nullptr);
-  const esp_partition_t *running = esp_ota_get_running_partition();
-  char tag[24];
-  constexpr size_t offset = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t)
-                            + sizeof(esp_app_desc_t);
-  static_assert(offset == 0x120, "App tag moved");
-  if (!running || !target || target->address == running->address ||
-      esp_partition_read(target, offset, tag, sizeof(tag)) != ESP_OK ||
-      strncmp(tag, tags[index], sizeof(tag)) != 0) return false;
-  // This validates the selected image and persists the choice in otadata.
-  return esp_ota_set_boot_partition(target) == ESP_OK;
-}
-
-void tdongle_restart() {
-  tud_disconnect();
-  delay(500);  // Let the host observe the detach before changing descriptors.
-  ESP.restart();
-}
-
-#ifdef CROSSPAD_CONFIGURATOR
-bool tdongle_set_modes(bool mixed, uint8_t output) {
-  if (output > static_cast<uint8_t>(Mode::Switch2)) return false;
-  const bool old = nintendo_mixed();
-  if (old != mixed && !nintendo_save_mixed(mixed)) return false;
-  if (output && !selectMode(static_cast<Mode>(output))) {
-    if (old != mixed && !nintendo_save_mixed(old)) dlog("Input mode rollback failed");
-    return false;
-  }
-  return true;
-}
-#endif
+static uint32_t inputAt;
+static bool showInput;
 
 // The LCD task exclusively owns SPI. A full 160x80 refresh takes about 8 ms
 // on the wire, so the gamepad loop posts snapshots without waiting for SPI.
@@ -162,14 +110,14 @@ static void snapshot(DisplayState state, uint32_t now) {
   if (!frames) return;
   Display s = {};
   s.awake = button.awake();
-  s.mode = current;
+  s.mode = outputMode();
   s.state = state;
   s.heldMs = button.held(now);
   s.mounted = hid_mounted();
   s.suspended = hid_suspended();
-  s.nintendo = nintendo_mixed();
-  s.bleError = s.nintendo && !nintendo_enabled();
-  s.known = pairing_count() + (s.nintendo ? nintendo_count() : 0);
+  s.input = input_mode();
+  s.bleError = !nintendo_ble_ready();
+  s.known = (xbox_enabled() ? pairing_count() : 0) + (nintendo_enabled() ? nintendo_count() : 0);
   s.channel = radio_channel();
   if (pairing_beacon_flag()) s.pairSeconds = (pairing_ms_left() + 999) / 1000;
   int slots[MAX_PADS];
@@ -205,16 +153,16 @@ void knob_tick() {
     else pairing_start(60000);
   } else if (action == Action::SwitchMode || action == Action::SwitchInput) {
     const bool input = action == Action::SwitchInput;
-    const bool saved = input ? nintendo_save_mixed(!nintendo_mixed()) : selectMode(nextMode(current));
+    const bool saved = input ? setModes(nextInput(input_mode()), outputMode(), false)
+                             : setModes(input_mode(), nextMode(outputMode()), false);
     if (!saved) {
       dlog("Failed to save %s mode", input ? "input" : "USB");
       errorAt = millis();
       showError = true;
       return;
     }
-    snapshot(input ? DisplayState::SwitchingInput : DisplayState::Switching, millis());
-    pixel(0xa84aff);
-    tdongle_restart();
+    showInput = input;
+    inputAt = millis();
   }
 }
 
@@ -242,6 +190,9 @@ void leds_tick() {
     state = DisplayState::Pairing;
     rgb = (now / 200) % 2 ? 0x008aff : 0;
   }
+  if (now - inputAt >= 750) showInput = false;
+  if (showInput) { state = DisplayState::SwitchingInput; rgb = 0xa84aff; }
+  if (usbChanging()) { state = DisplayState::Switching; rgb = 0xa84aff; }
   if (showError) { state = DisplayState::Error; rgb = 0xff3030; }
   if (button.held(now) >= Controls::tapMs) {
     state = DisplayState::Holding;

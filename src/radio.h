@@ -15,9 +15,13 @@ struct RadioEvent {
   int8_t rssi;
   uint16_t len;
   uint8_t data[236];
+  uint32_t session; // distinguish in-flight callbacks across AP stop/start
 };
 
 void radio_begin();
+#ifdef TDONGLE_S3
+bool radio_set_enabled(bool on);         // protocol task only, keep driver initialized
+#endif
 void radio_tick();                       // beacon + channel scan; call often
 bool radio_poll(RadioEvent &ev);         // pop one RX event (non-blocking)
 

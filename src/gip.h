@@ -55,6 +55,8 @@ void gip_handle(const RadioEvent &ev);   // feed radio events
 void gip_tick();                          // timeouts, identify retries, pending rumble/LED
 const Pad &gip_pad(int slot);
 int gip_connected_count();
+// Protocol task only. Release Xbox slots without touching BLE or saved peers.
+void gip_drop_xbox();
 
 // Main task only. Reserve a shared player slot (-1 if unavailable), then
 // publish decoded reports. Battery is a level from 0 to 3, or -1 if unknown.

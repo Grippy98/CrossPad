@@ -20,13 +20,9 @@ struct Display {
   uint8_t count, known, channel, pairSeconds, page;
   uint32_t heldMs;
   Reading rows[2];
-  bool nintendo;   // mixed Xbox Wireless and Switch 2 BLE input, independent of USB output
-  bool bleError;   // BLE unavailable, Xbox Wireless remains active
+  Input input;     // wireless input, independent of USB output
+  bool bleError;   // BLE unavailable, Xbox Wireless still usable in Mixed
 };
-
-inline const char *nextInputName(bool mixed) {
-  return mixed ? "Xbox only" : "Mixed";
-}
 
 inline const char *controllerName(uint16_t pid) {
   switch (pid) {
@@ -63,14 +59,16 @@ inline void draw(Adafruit_GFX &g, const Display &s) {
   if (s.state == DisplayState::Switching || s.state == DisplayState::SwitchingInput) {
     bool input = s.state == DisplayState::SwitchingInput;
     text(5, 23, input ? "CHANGING INPUT TO" : "CHANGING USB OUTPUT TO", grey);
-    const char *next = input ? nextInputName(s.nintendo) : modeName(nextMode(s.mode));
-    text((160 - 12 * strlen(next)) / 2, 39, next, cyan, 2);
-    text(5, 70, input ? (s.nintendo ? "Xbox Wireless only" : "Xbox + Switch 2 BLE") : "USB will reconnect", grey);
+    const char *target = input ? inputName(s.input) : modeName(s.mode);
+    text((160 - 12 * strlen(target)) / 2, 39, target, cyan, 2);
+    const char *detail = s.input == Input::Mixed ? "Xbox + Switch 2 BLE" :
+                         s.input == Input::Ble ? "Switch 2 BLE only" : "Xbox Wireless only";
+    text(5, 70, input ? detail : "USB will reconnect", grey);
     return;
   }
   if (s.state == DisplayState::Error) {
     text(5, 23, "Mode unavailable", red);
-    text(5, 39, "Reflash the full image", white);
+    text(5, 39, "Restart and try again", white);
     text(5, 70, "Current mode kept", grey);
     return;
   }
@@ -83,7 +81,7 @@ inline void draw(Adafruit_GFX &g, const Display &s) {
     uint32_t end = boot ? Controls::bootMs : input ? Controls::warningMs : ready ? Controls::inputMs : Controls::holdMs;
     if (boot) text(5, 22, "BOOTLOADER AT 10s", accent);
     else if (input) {
-      snprintf(buf, sizeof(buf), "INPUT TO %s", nextInputName(s.nintendo));
+      snprintf(buf, sizeof(buf), "INPUT TO %s", inputName(nextInput(s.input)));
       text(5, 22, buf, accent);
     } else {
       text(5, 22, s.pairSeconds ? "CANCEL PAIRING" : "PAIR CONTROLLER", accent);
@@ -97,14 +95,25 @@ inline void draw(Adafruit_GFX &g, const Display &s) {
     return;
   }
 
+  const bool bleOnly = s.input == Input::Ble;
+  const bool showModel = s.input != Input::Xbox;
+  const bool bleOff = showModel && s.bleError;
   text(5, 21, "IN", cyan);
-  text(29, 21, s.nintendo ? "MIXED" : "XBOX", s.count ? green : white);
-  bool bleOff = s.nintendo && s.bleError;
+  text(29, 21, bleOnly ? "BLE ONLY" : showModel ? "MIXED" : "XBOX", s.count ? green : white);
+  if (bleOnly && bleOff) {
+    text(5, 37, "BLE unavailable", red);
+    text(5, 51, "Restart and try again", white);
+    text(5, 70, "Hold 5s to change input", grey);
+    return;
+  }
   if (bleOff) text(62, 21, "BLE OFF", amber);
   if (s.state == DisplayState::Pairing) {
     snprintf(buf, sizeof(buf), "PAIR %us", s.pairSeconds);
     text(107, 21, buf, cyan);
-    if (s.nintendo && !bleOff) {
+    if (bleOnly) {
+      text(5, 38, "Hold SYNC on controller", white);
+      text(5, 51, "until lights flash", white);
+    } else if (s.input == Input::Mixed && !bleOff) {
       text(5, 38, "Xbox", green);
       text(66, 38, "Hold Pair", white);
       text(5, 51, "Switch 2", cyan);
@@ -118,12 +127,13 @@ inline void draw(Adafruit_GFX &g, const Display &s) {
   }
   if (!bleOff) {
     snprintf(buf, sizeof(buf), "%u PAD%s", s.count, s.count == 1 ? "" : "S");
-    text(73, 21, buf, grey);
+    text(bleOnly ? 86 : 73, 21, buf, grey);
   }
   if (s.count > 2) snprintf(buf, sizeof(buf), "%u/%u", s.page + 1, (s.count + 1) / 2);
   else if (bleOff) snprintf(buf, sizeof(buf), "%u PAD%s", s.count, s.count == 1 ? "" : "S");
-  else snprintf(buf, sizeof(buf), "CH %u", s.channel);
-  text(154 - 6 * strlen(buf), 21, buf, grey);
+  else if (!bleOnly) snprintf(buf, sizeof(buf), "CH %u", s.channel);
+  else buf[0] = '\0';
+  if (buf[0]) text(154 - 6 * strlen(buf), 21, buf, grey);
   if (!s.count) {
     text(5, 37, "CrossPad", white, 2);
     snprintf(buf, sizeof(buf), "%s / %u saved", s.connecting ? "Linking" : "Waiting", s.known);
@@ -134,15 +144,15 @@ inline void draw(Adafruit_GFX &g, const Display &s) {
     const Reading &r = s.rows[i];
     snprintf(buf, sizeof(buf), "P%u", r.player);
     text(5, y, r.player ? buf : "--", r.player && !r.rumbling ? green : amber);
-    if (s.nintendo) text(23, y, controllerName(r.pid), white);
-    snprintf(buf, sizeof(buf), s.nintendo ? "%3uHz" : "%3u Hz", r.rate);
-    text(s.nintendo ? 80 : 23, y, buf, s.nintendo ? grey : white);
-    int x = s.nintendo ? 119 : 68;
+    if (showModel) text(23, y, controllerName(r.pid), white);
+    snprintf(buf, sizeof(buf), showModel ? "%3uHz" : "%3u Hz", r.rate);
+    text(showModel ? 80 : 23, y, buf, showModel ? grey : white);
+    int x = showModel ? 119 : 68;
     if (r.rssi) {
       int bars = r.rssi > -55 ? 4 : r.rssi > -68 ? 3 : r.rssi > -78 ? 2 : 1;
       for (int b = 0; b < 4; b++)
         g.fillRect(x + 3*b, y+5-2*b, 2, 3+2*b, b < bars ? cyan : panel);
-      if (!s.nintendo) {
+      if (!showModel) {
         snprintf(buf, sizeof(buf), "%d dBm", r.rssi);
         text(84, y, buf, grey);
       }

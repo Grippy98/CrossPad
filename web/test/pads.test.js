@@ -1,6 +1,40 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assigned, idle, identity, names, physical, ready, swapAB, joinedPlayers, playerName, startPairing } from '../src/pads.js'
+import { assigned, idle, identity, inputChoices, names, physical, ready, refreshProfile, swapAB, joinedPlayers, playerName, startPairing } from '../src/pads.js'
+
+test('three input modes are available in preview and protocol 2, only two on protocol 1', () => {
+  const choices = ['Xbox only', 'Mixed', 'BLE only']
+  assert.deepEqual(inputChoices(null), choices)
+  assert.deepEqual(inputChoices({protocol: 2}), choices)
+  assert.deepEqual(inputChoices({protocol: 1}), choices.slice(0, 2))
+})
+
+test('live input readback keeps a draft mapping separate from the saved layout', () => {
+  const mixed = { input: 1, ble: true, map: identity }
+  const bluetooth = { input: 2, ble: true, map: [...identity] }
+  const draft = swapAB(identity)
+  const updated = refreshProfile({ info: mixed, input: 2, map: draft }, bluetooth)
+  assert.equal(updated.info, bluetooth)
+  assert.equal(updated.input, 2)
+  assert.equal(updated.map, draft)
+  assert.deepEqual(updated.info.map, identity)
+})
+
+test('BOOT changes follow the device until the user edits the input selection', () => {
+  const mixed = { input: 1, map: identity }
+  const xbox = { input: 0, map: identity }
+  const bluetooth = { input: 2, map: identity }
+  let profile = refreshProfile({ info: null, input: 2, map: swapAB(identity) }, xbox)
+  assert.equal(profile.input, 0)
+  assert.equal(profile.map, identity)
+  profile = refreshProfile(profile, mixed)
+  assert.equal(profile.input, 1)
+  profile = refreshProfile({ ...profile, input: 2 }, xbox)
+  assert.equal(profile.input, 2) // polling while the user edits
+  assert.equal(profile.info.input, 0)
+  profile = refreshProfile(profile, bluetooth)
+  assert.equal(refreshProfile(profile, mixed).input, 1) // draft is now applied
+})
 
 test('read the actual starting roster before opening pairing, without inferring any arrivals', async () => {
   const calls = []

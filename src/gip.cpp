@@ -330,6 +330,15 @@ void gip_tick() {
 const Pad &gip_pad(int slot) { return pads[slot]; }
 int gip_connected_count() { int n = 0; for (int i = 0; i < MAX_PADS; i++) if (pads[i].stage == PAD_READY) n++; return n; }
 
+void gip_drop_xbox() {
+  for (int i = 0; i < MAX_PADS; ++i) {
+    if (!activeSlot(i, false)) continue;
+    dropPad(i);
+    resetPriv(i);
+    if (pads[i].stage == PAD_FREE) pads[i] = {};
+  }
+}
+
 int gip_nintendo_connect(const uint8_t *mac, uint16_t pid, int8_t rssi) {
   if (!mac) return -1;
   int slot = findPad(mac, true);

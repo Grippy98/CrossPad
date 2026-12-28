@@ -2,12 +2,33 @@
 #include <stdint.h>
 
 namespace tdongle {
-enum class Mode : uint8_t { Hid, XInput, Switch2 };
+// Values are also stored in NVS and used by the serial protocol.
+enum class Input : uint8_t { Xbox = 0, Mixed = 1, Ble = 2 };
+
+inline Input nextInput(Input input) {
+  switch (input) {
+    case Input::Mixed: return Input::Xbox;
+    case Input::Xbox:  return Input::Ble;
+    default:           return Input::Mixed;
+  }
+}
+
+inline const char *inputName(Input input) {
+  switch (input) {
+    case Input::Mixed: return "Mixed";
+    case Input::Xbox:  return "Xbox only";
+    default:           return "BLE only";
+  }
+}
+
+enum class Mode : uint8_t { Hid, XInput, Switch2, Switch };
+constexpr uint8_t outputCount = static_cast<uint8_t>(Mode::Switch) + 1;
 
 inline Mode nextMode(Mode mode) {
   switch (mode) {
     case Mode::Hid:    return Mode::XInput;
     case Mode::XInput: return Mode::Switch2;
+    case Mode::Switch2: return Mode::Switch;
     default:           return Mode::Hid;
   }
 }
@@ -16,7 +37,8 @@ inline const char *modeName(Mode mode) {
   switch (mode) {
     case Mode::Hid:    return "USB HID";
     case Mode::XInput: return "XINPUT";
-    default:           return "SWITCH 2 PRO";
+    case Mode::Switch2: return "SWITCH 2 PRO";
+    default:           return "SWITCH";
   }
 }
 

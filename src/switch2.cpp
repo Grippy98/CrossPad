@@ -2,20 +2,17 @@
 // Wired Pro Controller 2 input for Arduino-ESP32 2.0 / TinyUSB 0.16.
 // USB command handling and registration adapted from ghkjgod/PadBridge-S3,
 // itself based on PicoSwitch2. See third_party/Switch2/ for changes and licenses.
-#ifdef SWITCH2_MODE
+#ifdef TDONGLE_S3
 #include "hid.h"
 #include "remap.h"
 #include "switch2_report.h"
 #include <Preferences.h>
-#include <USB.h>
+#include "usb_profiles.h"
 #include <esp_random.h>
 #include <mbedtls/aes.h>
 #include <mbedtls/platform_util.h>
-extern "C" {
-#include "tusb.h"
-#include "esp32-hal-tinyusb.h"
-}
 
+namespace usbSwitch {
 namespace {
 using namespace switch2;
 
@@ -67,15 +64,6 @@ bool exchange(bool start, uint8_t key[16], const uint8_t in[16], uint8_t out[16]
     return ok;
 }
 
-// The Arduino core creates the configuration header and the device strings.
-// IF0 is HID, IF1 is a bulk channel for controller setup and calibration.
-uint16_t interfaces(uint8_t *dst, uint8_t *itf) {
-    constexpr uint16_t len = sizeof pro_config - TUD_CONFIG_DESC_LEN;
-    memcpy(dst, pro_config + TUD_CONFIG_DESC_LEN, len);
-    *itf += 2;
-    return len;
-}
-
 uint8_t response[PRO_RESPONSE];
 size_t txPos, txLen;
 
@@ -113,12 +101,13 @@ void commands() {
 }
 }  // namespace
 
-extern "C" uint8_t const *tud_hid_descriptor_report_cb(uint8_t) {
+const char *serialNumber() { return device.serial; }
+const uint8_t *configurationDescriptor() { return switch2::pro_config; }
+const uint8_t *reportDescriptor() {
     return switch2::pro_hid;
 }
 
-extern "C" uint16_t tud_hid_get_report_cb(uint8_t, uint8_t id, hid_report_type_t type,
-                                           uint8_t *buffer, uint16_t len) {
+uint16_t getReport(uint8_t id, hid_report_type_t type, uint8_t *buffer, uint16_t len) {
     if (type != HID_REPORT_TYPE_INPUT || (id != 5 && id != 9)) return 0;
     uint8_t neutral[63];
     switch2::input(id, 0, nullptr, neutral);
@@ -127,16 +116,14 @@ extern "C" uint16_t tud_hid_get_report_cb(uint8_t, uint8_t id, hid_report_type_t
     return len;
 }
 
-extern "C" void tud_hid_set_report_cb(uint8_t, uint8_t id, hid_report_type_t type,
-                                       const uint8_t *data, uint16_t len) {
+void setReport(uint8_t id, hid_report_type_t type, const uint8_t *data, uint16_t len) {
     // Consume output packets but do not translate HD rumble to Xbox motors.
     if (type == HID_REPORT_TYPE_OUTPUT && (id == 2 || (!id && len && data[0] == 2)))
         ++rumbleMsgs;
 }
 
 // Arduino's tud_vendor_control_xfer_cb forwards requests here with WebUSB off.
-extern "C" bool tinyusb_vendor_control_request_cb(uint8_t port, uint8_t stage,
-                                                 tusb_control_request_t const *r) {
+bool vendorRequest(uint8_t port, uint8_t stage, tusb_control_request_t const *r) {
     if (r->bmRequestType_bit.type != TUSB_REQ_TYPE_VENDOR) return false;
     if (stage != CONTROL_STAGE_SETUP) return true;
     if (r->bmRequestType_bit.direction == TUSB_DIR_IN) {
@@ -148,37 +135,24 @@ extern "C" bool tinyusb_vendor_control_request_cb(uint8_t port, uint8_t stage,
     return false;
 }
 
+void resetSession() {
+    mbedtls_platform_zeroize(&session, sizeof session);
+    mbedtls_platform_zeroize(&rx, sizeof rx);
+    mbedtls_platform_zeroize(response, sizeof response);
+    txPos = txLen = 0;
+    activeSlot = -1;
+    mounted = false;
+}
+
 void hid_begin() {
-    Serial.begin(115200);
-    makeDevice();
-    USB.webUSB(false);
-    USB.VID(0x057e);
-    USB.PID(0x2069);
-    USB.usbClass(0xef);
-    USB.usbSubClass(2);
-    USB.usbProtocol(1);
-    USB.usbVersion(0x0200);
-    USB.firmwareVersion(0x0210);
-    USB.productName("Switch 2 Pro Controller");
-    USB.manufacturerName("T-Dongle Xbox Bridge");
-    USB.serialNumber(device.serial);
-    USB.usbAttributes(0); // bus powered, no wake advertisement
-    USB.usbPower(500);
-    if (tinyusb_enable_interface(USB_INTERFACE_CUSTOM, sizeof switch2::pro_config - TUD_CONFIG_DESC_LEN,
-                                 interfaces) != ESP_OK || !USB.begin())
-        Serial.println("Switch 2 USB initialization failed");
+    if (!device.serial[0]) makeDevice();
+    resetSession();
 }
 
 void hid_task() {
     activeSlot = switch2::selectSlot(activeSlot, gip_pad);
     if (!tud_mounted() || !tud_vendor_mounted()) {
-        if (mounted) {
-            mbedtls_platform_zeroize(&session, sizeof session);
-            mbedtls_platform_zeroize(&rx, sizeof rx);
-            mbedtls_platform_zeroize(response, sizeof response);
-            txPos = txLen = 0;
-            mounted = false;
-        }
+        if (mounted) resetSession();
         return;
     }
     mounted = true;
@@ -200,13 +174,7 @@ void hid_task() {
 
 int hid_pad_slot(int index) { return index == 0 ? activeSlot : -1; }
 int hid_slots() { return 1; }
-int hid_max_slots() { return 1; }
-void hid_request_slots(int) {}
-bool hid_mounted() { return tud_mounted(); }
-bool hid_suspended() { return tud_suspended(); }
-bool hid_wake_host() { return false; }
 uint32_t hid_reports_sent() { return reports; }
 uint32_t hid_rumble_msgs() { return rumbleMsgs; }
-int xinput_style() { return 0; }
-void xinput_set_style(int) {}
+}  // namespace usbSwitch
 #endif

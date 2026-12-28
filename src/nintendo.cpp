@@ -21,7 +21,9 @@ Preferences prefs;
 struct Peer { uint8_t address[6]; uint16_t pid; };
 Peer known[MAX_PADS];
 uint8_t saved;
-bool mixed, enabled;
+using tdongle::Input;
+Input mode = Input::Xbox;
+bool bleReady;
 uint8_t ourType, ourAddress[6];
 RTC_NOINIT_ATTR uint32_t starting;
 constexpr uint32_t startingMagic = 0x4e533242;
@@ -29,6 +31,10 @@ QueueHandle_t events;
 volatile uint32_t drops;
 uint32_t retryAt;
 uint16_t scanning;
+// NimBLE keeps the callback argument for the lifetime of each procedure.
+// Pass an opaque value so callbacks never read the main loop's mutable state.
+uintptr_t session = 1;
+void *sessionToken() { return reinterpret_cast<void *>(session); }
 struct Diagnostics {
   uint16_t pid, input;
   uint8_t phase, step, length, phy;
@@ -38,6 +44,7 @@ struct Diagnostics {
 enum class Kind : uint8_t { Found, Connect, Disconnect, Mtu, Characteristic, Discovered, Write, Notify };
 struct Event {
   Kind kind;
+  uintptr_t session;
   uint16_t conn, attr;
   int status;
   ble_addr_t address;
@@ -100,11 +107,15 @@ void release(Link &l, bool terminate) {
   l = Link{};
   retryAt = millis() + (terminate ? 900 : 200);
 }
-int post(const Event &e) {
-  if (!xQueueSend(events, &e, 0)) ++drops;
+int post(Event &e, void *token) {
+  e.session = reinterpret_cast<uintptr_t>(token);
+  // One connect can be outstanding. Its completion carries the handle we
+  // must close even if the user cancelled while the controller was joining.
+  if ((e.kind != Kind::Connect && uxQueueSpacesAvailable(events) <= 1) ||
+      !xQueueSend(events, &e, 0)) ++drops;
   return 0;
 }
-int gap(ble_gap_event *event, void *) {
+int gap(ble_gap_event *event, void *token) {
   Event e{};
   switch (event->type) {
     case BLE_GAP_EVENT_DISC: {
@@ -136,17 +147,17 @@ int gap(ble_gap_event *event, void *) {
     }
     default: return 0;
   }
-  return post(e);
+  return post(e, token);
 }
-int mtuDone(uint16_t conn, const ble_gatt_error *error, uint16_t mtu, void *) {
+int mtuDone(uint16_t conn, const ble_gatt_error *error, uint16_t mtu, void *token) {
   Event e{};
   e.kind = Kind::Mtu;
   e.conn = conn;
   e.status = error->status;
   e.attr = mtu;
-  return post(e);
+  return post(e, token);
 }
-int discovered(uint16_t conn, const ble_gatt_error *error, const ble_gatt_chr *c, void *) {
+int discovered(uint16_t conn, const ble_gatt_error *error, const ble_gatt_chr *c, void *token) {
   Event e{};
   e.conn = conn;
   if (!error->status && c) {
@@ -159,15 +170,15 @@ int discovered(uint16_t conn, const ble_gatt_error *error, const ble_gatt_chr *c
     e.kind = Kind::Discovered;
     e.status = error->status;
   }
-  return post(e);
+  return post(e, token);
 }
-int written(uint16_t conn, const ble_gatt_error *error, ble_gatt_attr *attr, void *) {
+int written(uint16_t conn, const ble_gatt_error *error, ble_gatt_attr *attr, void *token) {
   Event e{};
   e.kind = Kind::Write;
   e.conn = conn;
   e.attr = attr ? attr->handle : 0;
   e.status = error->status;
-  return post(e);
+  return post(e, token);
 }
 void subscribe(Link &l, Phase phase) {
   const uint8_t notify[] = {1,0};
@@ -179,7 +190,7 @@ void subscribe(Link &l, Phase phase) {
   expect(l, phase);
   ble_gap_conn_desc desc{};
   if (ble_gap_conn_find(l.handle, &desc) ||
-      ble_gattc_write_flat(l.handle, attr, phase == Phase::Rate ? rate : notify, 2, written, nullptr)) release(l, true);
+      ble_gattc_write_flat(l.handle, attr, phase == Phase::Rate ? rate : notify, 2, written, sessionToken())) release(l, true);
 }
 
 // Use fresh host values for an explicit SYNC operation. Use the SDK's AES
@@ -316,7 +327,7 @@ void found(const Event &e) {
   params.itvl_min = params.itvl_max = 6; // 7.5 ms per link
   params.supervision_timeout = 400;
   params.max_ce_len = 4;
-  if (ble_gap_connect(ourType, &e.address, 3500, &params, gap, nullptr)) release(l, true);
+  if (ble_gap_connect(ourType, &e.address, 3500, &params, gap, sessionToken())) release(l, true);
 }
 
 void consume(Link &l, const Event &e) {
@@ -326,7 +337,7 @@ void consume(Link &l, const Event &e) {
       if (l.phase != Phase::Mtu) return;
       expect(l, Phase::Discover);
       if (e.status || e.attr < CommonReportBytes + 3 ||
-          ble_gattc_disc_all_chrs(l.handle, 1, 0xffff, discovered, nullptr)) release(l, true);
+          ble_gattc_disc_all_chrs(l.handle, 1, 0xffff, discovered, sessionToken())) release(l, true);
       return;
     case Kind::Characteristic:
       if (l.phase != Phase::Discover) return;
@@ -385,7 +396,43 @@ void consume(Link &l, const Event &e) {
   }
 }
 
+// GAP cancellation can complete asynchronously. Keep the queue alive and
+// finish retiring old handles before another scan can reuse them.
+uint16_t closing[maxLinks];
+uint8_t closingCount;
+bool stopping;
+void retire(uint16_t handle) {
+  if (handle == invalid) return;
+  for (int i=0; i<closingCount; ++i) if (closing[i] == handle) return;
+  if (closingCount < maxLinks) closing[closingCount++] = handle;
+  stopping = true;
+}
+void finishStop() {
+  if (ble_gap_disc_active()) ble_gap_disc_cancel();
+  if (ble_gap_conn_active()) ble_gap_conn_cancel();
+  for (int i=closingCount-1; i>=0; --i) {
+    if (ble_gap_conn_find(closing[i], nullptr)) closing[i] = closing[--closingCount];
+    else ble_gap_terminate(closing[i], BLE_ERR_REM_USER_CONN_TERM);
+  }
+  stopping = closingCount || ble_gap_disc_active() || ble_gap_conn_active();
+  retryAt = millis() + 100;
+}
+void stopInput() {
+  if (!bleReady) return;
+  ++session;
+  scanning = 0;
+  for (auto &l : links) {
+    if (l.phase == Phase::Empty) continue;
+    retire(l.handle);
+    release(l, false); // neutralize the player immediately, preserve saved peers
+  }
+  finishStop();
+}
 void handleEvent(const Event &e) {
+  if (!nintendo_enabled() || stopping || e.session != session) {
+    if (e.kind == Kind::Connect && !e.status) retire(e.conn);
+    return;
+  }
   if (e.kind == Kind::Found) { found(e); return; }
   if (e.kind == Kind::Connect) {
     if (!configuring || configuring->phase != Phase::Connect) {
@@ -402,7 +449,7 @@ void handleEvent(const Event &e) {
     }
     l.slot = gip_nintendo_connect(l.peer.address, l.peer.pid, l.rssi);
     expect(l, Phase::Mtu);
-    if (l.slot < 0 || ble_gattc_exchange_mtu(e.conn, mtuDone, nullptr)) release(l, true);
+    if (l.slot < 0 || ble_gattc_exchange_mtu(e.conn, mtuDone, sessionToken())) release(l, true);
     return;
   }
   for (auto &l : links) if (l.handle == e.conn && l.handle != invalid) { consume(l, e); return; }
@@ -421,7 +468,7 @@ void scan(uint32_t now) {
   p.passive = 1;
   p.itvl = 160;
   p.window = window;
-  if (!ble_gap_disc(ourType, BLE_HS_FOREVER, &p, gap, nullptr)) scanning = window;
+  if (!ble_gap_disc(ourType, BLE_HS_FOREVER, &p, gap, sessionToken())) scanning = window;
   else retryAt = now+500;
 }
 } // namespace
@@ -431,13 +478,14 @@ void nintendo_begin() {
   const auto n = prefs.getBytesLength("peers");
   if (n && n <= sizeof(known) && n % sizeof(Peer) == 0 && prefs.getBytes("peers", known, n) == n)
     saved = n / sizeof(Peer);
-  mixed = prefs.getBool("mixed", true);
-  if (!mixed) return;
-  // Recover automatically if Bluetooth or Wi-Fi setup crashed during a
-  // previous boot. A deliberate 5 s hold can enable mixed mode again.
+  // Arduino Preferences stores the previous boolean as a UChar (0 or 1).
+  // Do not select BLE-only until the central is ready to receive input.
+  const auto requested = static_cast<Input>(prefs.getUChar("mixed", 1));
+  // Initialize BLE before Wi-Fi even when booting Xbox-only. If either
+  // crashed on startup, allow a recovery boot with no BLE stack at all.
   if (starting == startingMagic && esp_reset_reason() != ESP_RST_POWERON) {
-    nintendo_save_mixed(false);
-    mixed = false;
+    if (requested != Input::Xbox && !prefs.putUChar("mixed", 0)) dlog("Could not save Xbox-only recovery mode");
+    mode = Input::Xbox;
     starting = 0;
     return;
   }
@@ -447,15 +495,33 @@ void nintendo_begin() {
   NimBLEDevice::init("CrossPad");
   if (NimBLEDevice::setMTU(185) || ble_hs_id_infer_auto(0, &ourType) ||
       ble_hs_id_copy_addr(ourType, ourAddress, nullptr)) return;
-  enabled = true;
+  bleReady = true;
+  mode = requested <= Input::Ble ? requested : Input::Mixed;
 }
 void nintendo_started() {
   starting = 0;
-  dlog("Mixed=%d BLE=%d savedNS2=%u heap=%lu", mixed, enabled, saved, (unsigned long)ESP.getFreeHeap());
+  dlog("Input=%s BLE ready=%d savedNS2=%u heap=%lu", tdongle::inputName(mode), bleReady, saved, (unsigned long)ESP.getFreeHeap());
 }
-bool nintendo_mixed() { return mixed; }
-bool nintendo_enabled() { return enabled; }
-bool nintendo_save_mixed(bool value) { return prefs.putBool("mixed", value) == 1; }
+tdongle::Input input_mode() { return mode; }
+bool xbox_enabled() { return mode != Input::Ble; }
+bool nintendo_ble_ready() { return bleReady; }
+bool nintendo_enabled() { return mode != Input::Xbox && bleReady; }
+bool input_save(tdongle::Input value) {
+  if (value > Input::Ble || (value != Input::Xbox && !bleReady)) return false;
+  if (mode == value) return true;
+  if (prefs.putUChar("mixed", static_cast<uint8_t>(value)) != 1) return false;
+  const bool xbox = value != Input::Ble;
+  if (xbox != xbox_enabled() && !radio_set_enabled(xbox)) {
+    if (!prefs.putUChar("mixed", static_cast<uint8_t>(mode))) dlog("Input mode rollback failed");
+    return false;
+  }
+  const bool wasBle = nintendo_enabled();
+  mode = value;
+  if (!xbox) gip_drop_xbox();
+  if (!nintendo_enabled()) stopInput();
+  else if (!wasBle) retryAt = millis();
+  return true;
+}
 uint8_t nintendo_count() { return saved; }
 uint32_t nintendo_drops() { return drops; }
 void nintendo_status(char *out, unsigned size) {
@@ -465,14 +531,19 @@ void nintendo_status(char *out, unsigned size) {
            last.phy, (unsigned long)last.failed);
 }
 void nintendo_forget() {
-  for (auto &l : links) if (l.phase != Phase::Empty) release(l, true);
+  stopInput();
   if (!saved || prefs.remove("peers")) saved = 0;
 }
 void nintendo_tick() {
-  if (!enabled) return;
+  if (!bleReady) return;
   Event event;
   for (int i=0; i<20 && xQueueReceive(events, &event, 0); ++i) handleEvent(event);
   const uint32_t now = millis();
+  if (stopping) {
+    if (elapsed(now, retryAt)) finishStop();
+    return;
+  }
+  if (!nintendo_enabled()) return;
   for (auto &l : links) {
     if (l.phase == Phase::Empty) continue;
     if (elapsed(now, l.deadline)) {

@@ -1,17 +1,17 @@
 import { useState, useRef, useEffect } from 'react'
 import { closeOnExit, connectUSB } from './serial'
-import { idle, identity, ready, outputs, same, startPairing, joinedPlayers, playerName } from './pads'
+import { idle, identity, ready, inputs, outputs, same, refreshProfile, startPairing, joinedPlayers, playerName } from './pads'
+
+const emptyProfile = { info: null, input: 1, map: identity }
 
 export function useCrossPad(autoSelect = true) {
   const [client, setClient] = useState(null)
   const [busy, setBusy] = useState(false)
-  const [info, setInfo] = useState(null)
+  const [{ info, input, map }, setProfile] = useState(emptyProfile)
   const [player, setPlayer] = useState(1)
   const [paired, setPaired] = useState(false)
   const [sample, setSample] = useState(idle)
   const [other, setOther] = useState(null)
-  const [map, setMap] = useState(identity)
-  const [mixed, setMixed] = useState(true)
   const [output, setOutput] = useState(0)
   const [motor, setMotor] = useState(-1)
   const [message, setMessage] = useState(null)
@@ -22,6 +22,9 @@ export function useCrossPad(autoSelect = true) {
   const pairing = useRef(null)
   const notify = (text, error = false) => setMessage({ text, error })
   const dirty = !same(map, info?.map ?? identity)
+  const setInfo = latest => setProfile(previous => refreshProfile(previous, latest))
+  const setInput = value => setProfile(previous => ({ ...previous, input: value }))
+  const setMap = values => setProfile(previous => ({ ...previous, map: values }))
 
   function clear() {
     current.current = null
@@ -29,14 +32,12 @@ export function useCrossPad(autoSelect = true) {
     clearTimeout(motorTimer.current)
     setClient(null)
     setMotor(-1)
-    setInfo(null)
+    setProfile(emptyProfile)
     setSample(idle)
     setOther(null)
     setPlayer(1)
     setPaired(false)
-    setMixed(true)
     setOutput(0)
-    setMap(identity)
   }
 
   async function act(fn) {
@@ -72,8 +73,6 @@ export function useCrossPad(autoSelect = true) {
         if (current.current !== device) return
         setClient(device)
         setInfo(profile)
-        setMap(profile.map)
-        setMixed(profile.mixed)
         setOutput(0)
       } catch (error) {
         clear()
@@ -206,13 +205,25 @@ export function useCrossPad(autoSelect = true) {
 
   function apply() {
     return act(async () => {
-      const summary = (mixed ? 'Mixed' : 'Xbox only') + ' input and ' + outputs[output] + ' output'
-      if (!window.confirm('Restart CrossPad with ' + summary + '? USB will disconnect.' +
-        (output ? ' Use BOOT to return to USB HID before reconnecting.' : '') +
-        (dirty ? ' Your unsaved mapping will be discarded.' : ''))) return
-      await client.modes(mixed, output)
+      const summary = inputs[input] + ' input and ' + outputs[output] + ' output'
+      if (output) {
+        if (!window.confirm('Switch CrossPad to ' + summary + '? USB will disconnect.' +
+          ' Use BOOT to return to USB HID before reconnecting.' +
+          (dirty ? ' Your unsaved mapping will be discarded.' : ''))) return
+      } else if (info.protocol === 1 && dirty &&
+        !window.confirm('Apply ' + inputs[input] + ' input? Older firmware may restart and discard your unsaved mapping.')) return
+      const result = await client.modes(input, output)
+      if (client !== current.current) return
+      if (result === 'live') {
+        const latest = await client.info()
+        if (client !== current.current) return
+        setInfo(latest)
+        if (latest.input !== input) throw new Error('CrossPad did not confirm the selected input mode. Try applying it again.')
+        notify('Input changed to ' + inputs[input] + '. USB stayed connected.')
+        return
+      }
       clear()
-      notify('CrossPad is restarting with ' + summary + '. ' +
+      notify('CrossPad is switching to ' + summary + '. ' +
         (output ? 'To configure again, tap BOOT while the screen is lit until USB HID appears.' : 'Choose Connect USB after the restart.'))
     })
   }
@@ -237,6 +248,6 @@ export function useCrossPad(autoSelect = true) {
     })
   }
   return { client, info, busy, connect, cancelPicker: () => picker.current?.abort(), message, setMessage, apply, bootloader, save, pulse, pair,
-    mixed, setMixed, output, setOutput, map, setMap, dirty, player, setPlayer, paired, setPaired,
+    input, setInput, output, setOutput, map, setMap, dirty, player, setPlayer, paired, setPaired,
     sample: sample.player === player ? sample : idle, pairSeconds: sample.pair, other, motor }
 }

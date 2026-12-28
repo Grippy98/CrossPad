@@ -9,13 +9,13 @@ using configwire::Command;
 static void commands() {
   Command cmd{};
   assert(cmd.parse("H", 1) && cmd.op == 'H');
-  for (int mixed = 0; mixed <= 1; ++mixed) {
-    const char flag = char('0' + mixed);
+  for (int input = 0; input <= 2; ++input) {
+    const char flag = char('0' + input);
     const char pair[] = {'P', flag};
-    assert(cmd.parse(pair, 2) && cmd.op == 'P' && cmd.value == mixed);
-    for (int output = 0; output < 3; ++output) {
+    if (input < 2) assert(cmd.parse(pair, 2) && cmd.op == 'P' && cmd.value == input);
+    for (int output = 0; output < tdongle::outputCount; ++output) {
       const char mode[] = {'S', flag, char('0' + output)};
-      assert(cmd.parse(mode, 3) && cmd.op == 'S' && cmd.value == mixed && cmd.slot == output);
+      assert(cmd.parse(mode, 3) && cmd.op == 'S' && cmd.value == input && cmd.slot == output);
     }
   }
   for (int slot = 0; slot < MAX_PADS; ++slot) {
@@ -35,7 +35,7 @@ static void commands() {
     for (int i = 0; i < 16; ++i) assert(cmd.map[i] == (i + offset) % 17);
   }
   const char *bad[] = {
-      "", "h", "H ", "Hello", "P", "P2", "P01", "S", "S0", "S20", "S13", "S0/", "S111",
+      "", "h", "H ", "Hello", "P", "P2", "P01", "S", "S0", "S30", "S14", "S0/", "S111",
       "T", "T0", "T9", "T11", "V", "V1", "V00", "V90", "V1/", "V84", "V100",
       "MABCDEFGHIJKLMNO", "MABCDEFGHIJKLMNOPQ", "M@BCDEFGHIJKLMNOP", "MABCDEFGHIJKLMNOR"
   };

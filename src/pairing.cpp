@@ -78,6 +78,9 @@ void pairing_paired_one() {
 uint32_t pairing_ms_left() { return pairing_active() ? windowUntil - millis() : 0; }
 
 bool pairing_allows(const uint8_t *mac) {
+#ifdef TDONGLE_S3
+  if (!xbox_enabled()) return false;
+#endif
   // Known controllers always reconnect. Unknown ones only while pairing,
   // or when nothing has been paired yet (first controller is adopted).
   return pairing_is_known(mac) || pairing_active() || (adoptFirst && nKnown == 0);

@@ -24,20 +24,29 @@
 #include "configurator.h"
 #ifdef TDONGLE_S3
 #include "remap.h"
+#include "tdongle_usb.h"
 #endif
 #if HAS_SCREEN
 #include "updater.h"
 static bool updMode = false;     // update mode: Xbox radio and USB are off; the board downloads a new version
 #endif
 
-#ifndef XINPUT_MODE
+#if !defined(XINPUT_MODE) && !defined(TDONGLE_S3)
 static uint32_t restartAt = 0;
 #endif
+
+static bool consoleActive() {
+#ifdef TDONGLE_S3
+  return tdongle::serialActive() && !hid_suspended();
+#else
+  return true;
+#endif
+}
 
 static void onPad(int slot, PadEvent ev) {
   const Pad &p = gip_pad(slot);
   const char *n[] = {"CONNECTED", "READY", "DISCONNECTED", "GUIDE_DOWN", "GUIDE_UP", "INPUT"};
-  USBSerial.printf("[pad %d] %s %02x:%02x:%02x:%02x:%02x:%02x vid=%04x pid=%04x\n", slot, n[ev],
+  if (consoleActive()) USBSerial.printf("[pad %d] %s %02x:%02x:%02x:%02x:%02x:%02x vid=%04x pid=%04x\n", slot, n[ev],
                 p.mac[0], p.mac[1], p.mac[2], p.mac[3], p.mac[4], p.mac[5], p.vid, p.pid);
   leds_pad_event(slot, ev);
   switch (ev) {
@@ -49,9 +58,9 @@ static void onPad(int slot, PadEvent ev) {
   }
   // Like a real Xbox: the Xbox button (or a controller powering on) wakes the computer.
   if ((ev == PADEV_GUIDE_DOWN || ev == PADEV_READY) && cfg.wakePc) {
-    if (hid_wake_host()) { leds_flash(140, 140, 140, 600); USBSerial.println("USB remote wakeup sent"); }
+    if (hid_wake_host()) { leds_flash(140, 140, 140, 600); if (consoleActive()) USBSerial.println("USB remote wakeup sent"); }
   }
-#ifndef XINPUT_MODE
+#if !defined(XINPUT_MODE) && !defined(TDONGLE_S3)
   // More controllers than USB gamepads exposed: expose more (needs a USB re-enumeration = restart).
   if (ev == PADEV_READY && slot >= hid_slots() && hid_slots() < hid_max_slots() && !restartAt) {
     if (slot + 1 > pairing_count()) hid_request_slots(slot + 1);   // normally the paired count already covers it
@@ -63,10 +72,10 @@ static void onPad(int slot, PadEvent ev) {
 }
 
 void gipLogRx(int i, uint8_t cmd, uint8_t opt, uint8_t seq, uint32_t plen, uint32_t coff) {
-  USBSerial.printf("  [pad%d RX] cmd=%02x opt=%02x seq=%02x plen=%lu coff=%lu\n", i, cmd, opt, seq, (unsigned long)plen, (unsigned long)coff);
+  if (consoleActive()) USBSerial.printf("  [pad%d RX] cmd=%02x opt=%02x seq=%02x plen=%lu coff=%lu\n", i, cmd, opt, seq, (unsigned long)plen, (unsigned long)coff);
 }
 void gipLogTx(int i, uint8_t cmd, uint8_t opt, uint8_t seq, int plen, bool ok) {
-  USBSerial.printf("  [pad%d TX] cmd=%02x opt=%02x seq=%02x plen=%d %s\n", i, cmd, opt, seq, plen, ok ? "ok" : "FAILED");
+  if (consoleActive()) USBSerial.printf("  [pad%d TX] cmd=%02x opt=%02x seq=%02x plen=%d %s\n", i, cmd, opt, seq, plen, ok ? "ok" : "FAILED");
 }
 
 static void status() {
@@ -78,7 +87,7 @@ static void status() {
   USBSerial.printf("last reset: %s (crash count %lu, last loop step before it: %u)\n", boot_reason(), (unsigned long)boot_crash_count(), boot_prev_mark());
 #ifdef TDONGLE_S3
   USBSerial.printf("input=%s ble=%d savedNS2=%u bleDrops=%lu freeHeap=%lu\n",
-      nintendo_mixed() ? "mixed" : "xbox", nintendo_enabled(), nintendo_count(),
+      tdongle::inputName(input_mode()), nintendo_enabled(), nintendo_count(),
       (unsigned long)nintendo_drops(), (unsigned long)ESP.getFreeHeap());
   char bleStatus[112];
   nintendo_status(bleStatus, sizeof(bleStatus));
@@ -132,17 +141,11 @@ void setup() {
   remap_begin();
   nintendo_begin();  // BLE before reinitializing Wi-Fi for coexistence
 #endif
-#if defined(TDONGLE_S3) && (defined(XINPUT_MODE) || defined(SWITCH2_MODE))
-  // These modes log over UART. Keep event prints off the timing-critical path.
-  Serial.setTxBufferSize(1024);
-#endif
 #if HAS_SCREEN
   if (!updMode) {
 #endif
-#ifndef SWITCH2_MODE
-  hid_begin();                                   // USB first, so a power hiccup can't starve enumeration
-#endif
 #ifndef TDONGLE_S3
+  hid_begin();                                   // USB first, so a power hiccup can't starve enumeration
   uint32_t t0 = millis();
   while (!hid_mounted() && millis() - t0 < 3000) delay(10);   // let the computer enumerate us
   delay(300);
@@ -174,13 +177,9 @@ void setup() {
   gip_begin(onPad);
 #ifdef TDONGLE_S3
   nintendo_started();
-#endif
-#ifdef SWITCH2_MODE
   // The Switch starts sending commands immediately after enumeration.
   // Initialize after the blocking radio setup so hid_task can respond at once.
   hid_begin();
-#endif
-#ifdef TDONGLE_S3
   USBSerial.printf("CrossPad ready, saved Xbox controllers: %d\n", pairing_count());
 #else
   USBSerial.printf("XBOX BRIDGE ready, known controllers: %d\n", pairing_count());
@@ -230,9 +229,9 @@ void loop() {
   ui_pump();
 #endif
   boot_mark(6);
-  if (rumbleOff && (int32_t)(millis() - rumbleOff) >= 0) { rumbleOff = 0; for (int i = 0; i < MAX_PADS; i++) gip_rumble(i, 0, 0, 0, 0); USBSerial.println("rumble off"); }
+  if (rumbleOff && (int32_t)(millis() - rumbleOff) >= 0) { rumbleOff = 0; for (int i = 0; i < MAX_PADS; i++) gip_rumble(i, 0, 0, 0, 0); if (consoleActive()) USBSerial.println("rumble off"); }
   bootguard_tick();
-#ifndef XINPUT_MODE
+#if !defined(XINPUT_MODE) && !defined(TDONGLE_S3)
   if (restartAt && (int32_t)(millis() - restartAt) >= 0) ESP.restart();
 #endif
   boot_mark(7); knob_tick();
@@ -246,7 +245,7 @@ void loop() {
 #ifdef CROSSPAD_CONFIGURATOR
   configurator_tick();
   // Bound serial work so a busy host cannot starve radio processing.
-  for (int i = 0; i < 64 && USBSerial.available(); ++i) {
+  for (int i = 0; i < 64 && consoleActive() && USBSerial.available() > 0; ++i) {
     char c = USBSerial.read();
     if (configurator_byte(c)) continue;
 #else

@@ -7,6 +7,7 @@
 #include "pairing.h"
 #include "remap.h"
 #include "stats.h"
+#include "tdongle_usb.h"
 
 namespace {
 configwire::Frame frame;
@@ -21,8 +22,8 @@ void stopPulse() {
 void info() {
   char map[17] = {};
   for (int i = 0; i < 16; ++i) map[i] = 'A' + remap_get()[i];
-  USBSerial.printf("\n@H,1," CROSSPAD_VERSION ",%d,%d,%d,%d,%d,%s\n",
-      nintendo_mixed(), nintendo_enabled(), pairing_count(), nintendo_count(), hid_slots(), map);
+  USBSerial.printf("\n@H,2," CROSSPAD_VERSION ",%d,%d,%d,%d,%d,%s\n",
+      static_cast<int>(input_mode()), nintendo_enabled(), pairing_count(), nintendo_count(), hid_slots(), map);
 }
 
 void telemetry(int slot) {
@@ -79,19 +80,26 @@ void handle(const char *data, uint8_t size) {
       }
       break;
     case 'S':
-      if (!tdongle_set_modes(command.value, slot)) {
-        USBSerial.print("\n@E,Could not save modes. Check the installed images\n");
+      if (!tdongle::setModes(static_cast<tdongle::Input>(command.value),
+                              static_cast<tdongle::Mode>(slot), true)) {
+        USBSerial.print(command.value && !nintendo_ble_ready()
+            ? "\n@E,Bluetooth unavailable. Restart CrossPad and try again.\n"
+            : "\n@E,Could not save modes\n");
         return;
       }
       stopPulse();
-      USBSerial.print("\n@S,OK\n");
-      delay(150);  // allow the host to receive the acknowledgement before USB detaches
-      tdongle_restart();
+      // Output changes are queued so this reply can drain before detach.
+      USBSerial.print(slot ? "\n@S,OK\n" : "\n@S,LIVE\n");
       return;
   }
   USBSerial.printf("\n@%c,OK\n", command.op);
 }
 }  // namespace
+
+void configurator_reset() {
+  frame = {};
+  stopPulse();
+}
 
 bool configurator_byte(char c) { return frame.feed(c, handle); }
 void configurator_tick() {

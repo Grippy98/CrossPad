@@ -3,11 +3,13 @@ import { createRoot } from 'react-dom/client'
 import { Activity, ArrowLeftRight, ArrowUpRight, ChevronDown, Gamepad2, Info, Layers,
   Cpu, Radio, Settings, SlidersHorizontal, Unplug, Usb, X } from 'lucide-react'
 import { useCrossPad } from './useCrossPad'
-import { labels, names, outputs, physical, ready, assigned, swapAB, same, identity, idle } from './pads'
+import { labels, names, physical, ready, assigned, swapAB, same, identity, idle } from './pads'
 import Controller from './Controller'
 import JoyCon from './JoyCon'
 import Pro from './Pro'
 import Firmware from './Firmware'
+import PairingGuide from './PairingGuide'
+import ModeControls from './ModeControls'
 import './style.css'
 import './pairing.css'
 
@@ -165,32 +167,15 @@ function Mapping({ device: d, ...preview }) {
   </>
 }
 
-function Modes({ title, detail, choices, value, change, disabled }) {
-  return <fieldset disabled={disabled} aria-label={title}>
-    <div><h3>{title}</h3><p>{detail}</p></div>
-    <div>{choices.map((text, i) => <label key={text}>
-      <input type="radio" name={title} value={i} checked={value === i} onChange={() => change(i)}/>{text}
-    </label>)}</div>
-  </fieldset>
-}
-
 function Device({ device: d }) {
-  const { info, sample, busy } = d
+  const { info, sample } = d
   return <div className="columns settings">
     <Panel title="Modes" icon={SlidersHorizontal}>
-      <div className="mode-body">
-        <Modes title="Input mode" detail="Mixed combines Xbox Wireless with Switch 2 controllers using Bluetooth LE."
-          choices={['Mixed', 'Xbox only']} value={d.mixed ? 0 : 1} change={i => d.setMixed(i === 0)} disabled={busy}/>
-        <Modes title="USB output" detail="Use USB HID to configure CrossPad. XInput is for Windows. Switch 2 Pro carries one player."
-          choices={outputs} value={d.output} change={d.setOutput} disabled={busy}/>
-        <button className="accent" disabled={busy || !info || (info.mixed === d.mixed && !d.output)} onClick={d.apply}>Apply and restart</button>
-        <p className="note">{d.output ? 'To reconnect after the restart, tap BOOT while the display is on until USB HID appears.' :
-          'A restart disconnects USB briefly. Saved pairings are kept.'}</p>
-      </div>
+      <ModeControls device={d}/>
     </Panel>
     <Panel title="Device" icon={Usb} className="device">
       <dl>{[['Firmware', info?.version], ['Connected', info && ready(sample.mask).length],
-        ['Saved Xbox', info?.xbox], ['Saved Switch 2', info?.nintendo], ['Bluetooth LE', info && (info.ble ? 'On' : info.mixed ? 'Unavailable' : 'Off')]]
+        ['Saved Xbox', info?.xbox], ['Saved Switch 2', info?.nintendo], ['Bluetooth LE', info && (info.ble ? 'On' : info.input ? 'Unavailable' : 'Off')]]
         .map(([title, text]) => <div key={title}><dt>{title}</dt><dd>{text ?? '—'}</dd></div>)}</dl>
       {!d.pairSeconds && <p className="note">{!info ? 'Connect CrossPad in USB HID mode using desktop Chrome.' :
         'Choose Pair controller above to start a 60-second pairing window.'}</p>}
@@ -243,14 +228,7 @@ function App() {
       {d.message && <div role="status" className={'notice' + (d.message.error ? ' error' : '')}>
         <Info size={19}/><span>{d.message.text}</span>
         <button aria-label="Dismiss" onClick={() => d.setMessage(null)}><X size={18}/></button></div>}
-      {d.pairSeconds > 0 && <section className="pair-guide" aria-label="Controller pairing">
-        <strong><Radio size={18} aria-hidden="true"/>Pairing <span role="timer" aria-label="Time remaining">{d.pairSeconds}s</span></strong>
-        <p id="pair-guidance" role="status">Hold <b>Pair</b> on your Xbox controller until the Xbox light flashes.{' '}
-          {d.info?.mixed && d.info?.ble ? <>For Joy-Con 2 or Switch 2 Pro, hold <b>SYNC</b> until the player lights cycle. Pair each Joy-Con separately.</> :
-            d.info?.mixed ? 'Bluetooth LE is unavailable. Restart CrossPad to retry.' :
-              'For Switch 2 controllers, enable Mixed in Device settings.'}
-        </p>
-      </section>}
+      {d.pairSeconds > 0 && d.info && <PairingGuide info={d.info} seconds={d.pairSeconds}/>}
       {page === 0 ? <Test {...props}/> : page === 1 ? <Mapping {...props}/> : <Device {...props}/>}
     </main>
     <footer><div className="container">

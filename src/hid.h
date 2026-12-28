@@ -1,8 +1,8 @@
 #pragma once
 #include "config.h"
 #include "gip.h"
-#if defined(XINPUT_MODE) || defined(SWITCH2_MODE)
-// These USB profiles have no CDC function. The console uses UART0.
+#if defined(XINPUT_MODE)
+// This USB profile has no CDC function. The console uses UART0.
 #define USBSerial Serial
 #else
 #include "USB.h"
@@ -12,11 +12,16 @@
 extern USBCDC USBSerial;
 #endif
 
+#ifdef TDONGLE_S3
+// Also called from the TinyUSB class driver.
+bool tdongle_xinput_active();
+#endif
+
 // USB HID gamepads: one top-level Gamepad collection (report id = slot+1) per slot.
 void hid_begin();                       // call in setup(), before any USB traffic
 void hid_task();                        // call often: sends changed reports
-int hid_slots();
-int hid_max_slots();                    // most gamepads/interfaces this build can expose                        // gamepads currently exposed to the host
+int hid_slots();                        // gamepads exposed to the host
+int hid_max_slots();                    // most gamepads/interfaces this profile can expose
 void hid_request_slots(int n);          // persist new slot count (takes effect after re-plug/restart)
 bool hid_mounted();
 bool hid_suspended();
