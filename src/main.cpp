@@ -80,6 +80,9 @@ static void status() {
   USBSerial.printf("input=%s ble=%d savedNS2=%u bleDrops=%lu freeHeap=%lu\n",
       nintendo_mixed() ? "mixed" : "xbox", nintendo_enabled(), nintendo_count(),
       (unsigned long)nintendo_drops(), (unsigned long)ESP.getFreeHeap());
+  char bleStatus[112];
+  nintendo_status(bleStatus, sizeof(bleStatus));
+  USBSerial.println(bleStatus);
 #endif
   USBSerial.printf("radio: tx power %d (%.1f dBm), filter=%d\n", radio_tx_power(), radio_tx_power() / 4.0f, radio_filter());
   USBSerial.printf("usb mounted=%d suspended=%d slots=%d reports=%lu rumbleMsgs=%lu\n", hid_mounted(), hid_suspended(), hid_slots(), (unsigned long)hid_reports_sent(), (unsigned long)hid_rumble_msgs());

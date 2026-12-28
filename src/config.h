@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define CROSSPAD_VERSION "0.2.0-beta.1"
+#define CROSSPAD_VERSION "0.2.0-beta.2"
 #define FW_VERSION "1.6"
 #define UPDATE_REPO "hiuih/tembed-xbox-wireless-bridge"
 

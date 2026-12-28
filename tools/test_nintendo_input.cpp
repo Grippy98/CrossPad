@@ -80,6 +80,63 @@ static void verifySideways() {
   assert(check(ns::Right, report).buttons == GIP_BTN_LB);
 }
 
+static void verifyNativeSides() {
+  ns::Calibration cal;
+  PadInput p{};
+  int8_t battery = 2;
+  Raw report{};
+  p.buttons = GIP_BTN_A;
+  assert(!ns::decodeSide(p, battery, ns::Left, cal, nullptr, 63));
+  assert(!ns::decodeSide(p, battery, ns::Left, cal, report, 62));
+  assert(!ns::decodeSide(p, battery, ns::Right, cal, report, 64));
+  assert(!ns::decodeSide(p, battery, ns::Pro, cal, report, 63));
+  assert(!ns::decodeSide(p, battery, 0x9999, cal, report, 63));
+  assert(p.buttons == GIP_BTN_A && battery == 2);
+
+  // Physical south, east, west, north on each sideways controller.
+  struct Side { uint16_t pid, menu; uint8_t keys[4]; };
+  const Side sides[] = {
+    {ns::Left,  GIP_BTN_VIEW, {4,1,8,2}}, // left, down, up, right
+    {ns::Right, GIP_BTN_MENU, {2,8,1,4}}  // A, X, B, Y
+  };
+  const uint16_t xbox[] = {GIP_BTN_A, GIP_BTN_B, GIP_BTN_X, GIP_BTN_Y};
+  for (const auto &s : sides) {
+    const bool left = s.pid == ns::Left;
+    memset(report, 0xff, sizeof report); // counter, status and motion are ignored
+    report[3] = 0x3e; // reserved, GL/GR and C
+    sample(report+5, 2048, 2048);
+    for (int i = 0; i < 4; ++i) {
+      report[2] = s.keys[i];
+      assert(ns::decodeSide(p, battery, s.pid, cal, report, sizeof report));
+      assert(p.buttons == xbox[i] && !p.guide && !p.share);
+      assert(!p.lx && !p.ly && !p.rx && !p.ry && !p.lt && !p.rt);
+    }
+    report[2] = 0xd0;  // stick, minus/plus and L/R
+    report[3] = 0x81;  // SL and Capture/Home
+    sample(report+5, 3648, 2848);
+    assert(ns::decodeSide(p, battery, s.pid, cal, report, sizeof report));
+    assert(p.buttons == (GIP_BTN_L3 | GIP_BTN_LB | s.menu));
+    assert(p.share == left && p.guide == !left && p.lt == 1023 && !p.rt);
+    assert(p.lx == (left ? -16384 : 16384) && p.ly == (left ? -32768 : 32767));
+
+    report[2] = 0x20; // ZL/ZR
+    report[3] = 0x40; // SR
+    ns::Calibration adjusted;
+    adjusted.primary.center = {2000, 2100};
+    sample(report+5, 2000, 2100);
+    assert(ns::decodeSide(p, battery, s.pid, adjusted, report, sizeof report));
+    assert(p.buttons == GIP_BTN_RB && !p.lt && p.rt == 1023 && !p.guide && !p.share);
+    assert(!p.lx && !p.ly);
+  }
+
+  const int8_t bands[] = {0,0,1,1,1,2,2,3,3,3,-1,-1,-1,-1,-1,-1};
+  for (int power = 0; power < 256; ++power) {
+    report[1] = uint8_t(power);
+    assert(ns::decodeSide(p, battery, ns::Left, cal, report, sizeof report));
+    assert(battery == bands[(power >> 2) & 15]);
+  }
+}
+
 static void verifyCalibration() {
   ns::Calibration cal;
   // A Pro right-stick record begins at +64, even when there are 11
@@ -152,7 +209,8 @@ int main() {
   verifyFaces();
   verifyPro();
   verifySideways();
+  verifyNativeSides();
   verifyCalibration();
   verifyNotifications();
-  puts("Switch 2 BLE common input, sideways controls, calibration and battery tests passed.");
+  puts("Switch 2 BLE common and native side input, calibration and battery tests passed.");
 }

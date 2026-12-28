@@ -29,6 +29,11 @@ QueueHandle_t events;
 volatile uint32_t drops;
 uint32_t retryAt;
 uint16_t scanning;
+struct Diagnostics {
+  uint16_t pid, input;
+  uint8_t phase, step, length, phy;
+  uint32_t reports, failed;
+} last;
 
 enum class Kind : uint8_t { Found, Connect, Disconnect, Mtu, Characteristic, Discovered, Write, Notify };
 struct Event {
@@ -42,10 +47,13 @@ struct Event {
   uint8_t length, bytes[80];
 };
 
-enum class Phase : uint8_t { Empty, Connect, Mtu, Discover, Settle, Ack, Command, Input, Stream };
+enum class Phase : uint8_t { Empty, Connect, Mtu, Discover, Settle, Ack, Command, Input, Stream, Pause, Enable, Rate };
 struct Link {
   Phase phase = Phase::Empty;
   uint16_t handle = invalid, input = 0, ack = 0, cmd = 0;
+  uint16_t enable = 0, output = 0;
+  uint8_t silent = 0;
+  uint32_t nextOutput = 0;
   int slot = -1;
   Peer peer{};
   int8_t rssi = 0;
@@ -77,6 +85,10 @@ void expect(Link &l, Phase phase, uint32_t ms = 3000) {
   l.deadline = millis() + ms;
 }
 void release(Link &l, bool terminate) {
+  if (configuring == &l) {
+    last.phase = unsigned(l.phase);
+    last.step = l.step;
+  }
   if (terminate) {
     dlog("Switch 2: link timeout/error phase=%u step=%u", unsigned(l.phase), l.step);
     if (l.handle != invalid) ble_gap_terminate(l.handle, BLE_ERR_REM_USER_CONN_TERM);
@@ -159,12 +171,15 @@ int written(uint16_t conn, const ble_gatt_error *error, ble_gatt_attr *attr, voi
 }
 void subscribe(Link &l, Phase phase) {
   const uint8_t notify[] = {1,0};
-  // The common input and command reply CCCDs immediately follow their values.
-  const uint16_t cccd = (phase == Phase::Ack ? l.ack : l.input) + 1;
+  // Nintendo's native report has a rate descriptor following the CCCD.
+  // https://github.com/ndeadly/switch2_controller_research/blob/master/bluetooth_interface.md
+  const uint8_t rate[] = {0x85,0};
+  const uint16_t attr = phase == Phase::Enable ? l.enable : phase == Phase::Ack ? l.ack+1 :
+                        phase == Phase::Rate ? l.input+2 : l.input+1;
   expect(l, phase);
   ble_gap_conn_desc desc{};
   if (ble_gap_conn_find(l.handle, &desc) ||
-      ble_gattc_write_flat(l.handle, cccd, notify, 2, written, nullptr)) release(l, true);
+      ble_gattc_write_flat(l.handle, attr, phase == Phase::Rate ? rate : notify, 2, written, nullptr)) release(l, true);
 }
 
 // Use fresh host values for an explicit SYNC operation. Use the SDK's AES
@@ -188,11 +203,22 @@ bool confirmation(Link &l, const uint8_t *remote, uint8_t *challenge) {
 }
 
 void sendStep(Link &l) {
-  if (l.step == firstCal+2 && l.peer.pid != Pro) l.step = firstPair;
   if (l.step == firstPair && !l.enrolling) l.step = led;
-  if (l.step > led) { subscribe(l, Phase::Input); return; }
-  if (l.step < firstCal) l.command = nintendo::setup[l.step];
-  else if (l.step < firstPair) l.command = calibrationRead(l.step - firstCal);
+  if (l.step > led) {
+    uint8_t tx;
+    ble_gap_read_le_phy(l.handle, &tx, &last.phy);
+    subscribe(l, l.input == 0xe ? Phase::Rate : Phase::Input);
+    return;
+  }
+  if (l.step < firstCal) l.command = setupStep(l.peer.pid, l.step);
+  else if (l.step < firstPair) {
+    if (l.peer.pid == Pro || l.step < firstCal+2) l.command = calibrationRead(l.step - firstCal);
+    else {
+      // Joy-Con 2 has no second stick. Use those two steps to switch from
+      // the startup features to normal buttons, stick and sensor reporting.
+      l.command = {0x0c, uint8_t(l.step == firstCal+2 ? 2 : 4), 4, {0x37}};
+    }
+  }
   else if (l.step == led) {
     const uint8_t player[] = {1,3,7,15};
     l.command = {9,7,8,{player[l.slot % 4]}};
@@ -224,9 +250,10 @@ void sendStep(Link &l) {
 void advance(Link &l, const Event *reply) {
   if (reply && !l.command.matches(reply->bytes, reply->length)) return;
   const bool ok = reply && reply->bytes[1] == 1;
+  if (!ok) last.failed |= 1u << l.step;
   if (!reply && ++l.missed >= 3) { release(l, true); return; }
   if (reply) l.missed = 0;
-  if (l.step >= firstCal && l.step < firstPair && ok) {
+  if (l.step >= firstCal && l.step < firstPair && l.command.group == 2 && ok) {
     uint8_t index = l.step - firstCal;
     if (applyCalibration(l.cal, l.peer.pid, index, reply->bytes, reply->length) && !(index & 1))
       ++l.step; // valid user calibration, skip factory
@@ -240,10 +267,24 @@ void advance(Link &l, const Event *reply) {
     } else if (l.step == firstPair+2) {
       if (reply->length < 25 || memcmp(l.expected, reply->bytes+9, 16)) { release(l, true); return; }
       mbedtls_platform_zeroize(l.expected, sizeof(l.expected));
+    } else if (l.step == firstPair+3) {
+      // The controller now targets us on wake. Preserve that association
+      // even if the first stream stalls, but only publish real player input.
+      remember(l.peer);
     }
   }
   ++l.step;
-  sendStep(l);
+  if (l.peer.pid == Pro) { sendStep(l); return; }
+  if (l.step == firstCal+2) {
+    // A raw Joy-Con 2 report selector follows the stick reads. Unlike
+    // normal commands it doesn't have an eight-byte header or an ACK.
+    const uint8_t selector[11] = {1,0,0,0,0,0,0,0,0,3,0x30};
+    if (ble_gattc_write_no_rsp_flat(l.handle, l.cmd, selector, sizeof selector)) {
+      release(l, true);
+      return;
+    }
+  }
+  expect(l, Phase::Pause, 10);  // space BLE commands without blocking other pads
 }
 
 void found(const Event &e) {
@@ -264,6 +305,8 @@ void found(const Event &e) {
   l.peer = peer;
   l.rssi = e.rssi;
   l.enrolling = e.candidate.sync;
+  last = {};
+  last.pid = peer.pid;
   dlog("Switch 2 %04x %s", l.peer.pid, l.enrolling ? "pairing" : "reconnecting");
   configuring = &l;
   expect(l, Phase::Connect, 4500);
@@ -288,7 +331,12 @@ void consume(Link &l, const Event &e) {
     case Kind::Characteristic:
       if (l.phase != Phase::Discover) return;
       if (e.role == Role::Command) l.cmd = e.attr;
-      if (e.role == Role::Input) l.input = e.attr;
+      if (e.role == Role::Enable) l.enable = e.attr;
+      if ((e.role == Role::LeftOutput && l.peer.pid == Left) ||
+          (e.role == Role::RightOutput && l.peer.pid == Right)) l.output = e.attr;
+      if ((e.role == Role::Input && l.peer.pid == Pro) ||
+          (e.role == Role::LeftInput && l.peer.pid == Left) ||
+          (e.role == Role::RightInput && l.peer.pid == Right)) l.input = e.attr;
       if (e.role == Role::Response) l.ack = e.attr;
       return;
     case Kind::Discovered:
@@ -297,20 +345,34 @@ void consume(Link &l, const Event &e) {
       else expect(l, Phase::Settle, 500);
       return;
     case Kind::Write:
+      if (l.phase == Phase::Enable) { subscribe(l, Phase::Ack); return; }
+      if (l.phase == Phase::Rate) { subscribe(l, Phase::Input); return; }
       if (e.status) { release(l, true); return; }
       if (l.phase == Phase::Ack && e.attr == l.ack+1) sendStep(l);
-      else if (l.phase == Phase::Input && e.attr == l.input+1) expect(l, Phase::Stream);
+      else if (l.phase == Phase::Input && e.attr == l.input+1) {
+        last.input = l.input;
+        l.nextOutput = millis();
+        expect(l, Phase::Stream);
+      }
       return;
     case Kind::Notify:
       if (e.attr == l.ack && l.phase == Phase::Command) advance(l, &e);
-      else if (e.attr == l.input && l.phase == Phase::Stream) {
+      else if (e.attr == l.input) {
+        if (configuring == &l) {
+          last.input = e.attr;
+          last.length = e.length;
+          ++last.reports;
+        }
+        if (l.phase != Phase::Stream) return;
         PadInput input{};
         int8_t battery = -1;
-        if (!decode(input, battery, l.peer.pid, l.cal, e.bytes, e.length)) return;
+        const auto parse = l.peer.pid == Pro ? decode : decodeSide;
+        if (!parse(input, battery, l.peer.pid, l.cal, e.bytes, e.length)) return;
         if (!l.received) {
           l.received = true;
           dlog("Switch 2 %04x receiving, slot=%d", l.peer.pid, l.slot);
-          if (l.enrolling) remember(l.peer);
+          last.phase = unsigned(l.phase);
+          last.step = l.step;
           configuring = nullptr;
           l.lastRssi = millis();
         }
@@ -333,6 +395,7 @@ void handleEvent(const Event &e) {
     Link &l = *configuring;
     if (e.status) { release(l, false); return; }
     l.handle = e.conn;
+    ble_gap_set_prefered_le_phy(l.handle, BLE_GAP_LE_PHY_2M_MASK, BLE_GAP_LE_PHY_2M_MASK, 0);
     ble_gap_conn_desc info{};
     if (ble_gap_conn_find(e.conn, &info) || memcmp(info.peer_ota_addr.val, l.peer.address, 6)) {
       release(l, true); return;
@@ -395,6 +458,12 @@ bool nintendo_enabled() { return enabled; }
 bool nintendo_save_mixed(bool value) { return prefs.putBool("mixed", value) == 1; }
 uint8_t nintendo_count() { return saved; }
 uint32_t nintendo_drops() { return drops; }
+void nintendo_status(char *out, unsigned size) {
+  snprintf(out, size, "Switch2 last=%04x phase=%u step=%u input=%04x len=%u startupReports=%lu phy=%u failed=%lx",
+           last.pid, configuring ? unsigned(configuring->phase) : last.phase,
+           configuring ? configuring->step : last.step, last.input, last.length, (unsigned long)last.reports,
+           last.phy, (unsigned long)last.failed);
+}
 void nintendo_forget() {
   for (auto &l : links) if (l.phase != Phase::Empty) release(l, true);
   if (!saved || prefs.remove("peers")) saved = 0;
@@ -407,9 +476,15 @@ void nintendo_tick() {
   for (auto &l : links) {
     if (l.phase == Phase::Empty) continue;
     if (elapsed(now, l.deadline)) {
-      if (l.phase == Phase::Settle) subscribe(l, Phase::Ack);
+      if (l.phase == Phase::Settle) subscribe(l, l.enable ? Phase::Enable : Phase::Ack);
+      else if (l.phase == Phase::Pause) sendStep(l);
       else if (l.phase == Phase::Command) advance(l, nullptr);
       else release(l, true);
+    } else if (l.phase == Phase::Stream && l.output && !l.received && l.silent < 8 && elapsed(now, l.nextOutput)) {
+      // Silent output reports during startup, no motor pulses.
+      const uint8_t frame[17] = {0, uint8_t(0x50 + l.silent++)};
+      ble_gattc_write_no_rsp_flat(l.handle, l.output, frame, sizeof frame);
+      l.nextOutput = now + 8;
     } else if (l.received && now - l.lastRssi >= 2500) {
       int8_t rssi;
       if (!ble_gap_conn_rssi(l.handle, &rssi) && rssi < 0) l.rssi = rssi;

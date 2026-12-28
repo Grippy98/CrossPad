@@ -13,4 +13,5 @@ bool nintendo_save_mixed(bool mixed);
 uint8_t nintendo_count();
 void nintendo_forget();
 uint32_t nintendo_drops();
+void nintendo_status(char *out, unsigned size);
 #endif

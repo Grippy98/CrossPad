@@ -1,9 +1,9 @@
 #pragma once
 
-// Switch 2 "common" report (GATT 0x000a) and per-stick calibration.
+// Switch 2 common (GATT 0x000a) and Joy-Con 2 side (0x000e) input reports.
 // Field references:
 // https://github.com/ndeadly/switch2_controller_research/blob/master/hid_reports.md
-// https://github.com/novakpetya/linux-switch2/blob/main/PROTOCOL.md (sections 11, 30, 35)
+// https://github.com/novakpetya/linux-switch2/blob/main/PROTOCOL.md (sections 11, 13–17, 30, 35)
 // https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_switch2.c
 #include <stddef.h>
 #include <stdint.h>
@@ -13,6 +13,7 @@ namespace nintendo {
 
 constexpr uint16_t Pro = 0x2069, Left = 0x2067, Right = 0x2066;
 constexpr size_t CommonReportBytes = 63;
+constexpr size_t SideReportBytes = 63;
 
 struct Stick {
   struct XY { int x, y; };
@@ -159,6 +160,39 @@ inline bool decode(PadInput &out, int8_t &battery, uint16_t pid, const Calibrati
 
   out = p;
   battery = detail::batteryBand(data[31] + (data[32] << 8));
+  return true;
+}
+
+// Native Joy-Con 2 notifications on 0x000e omit their 0x07 (L) or 0x08 (R)
+// report ID. Both halves put the active stick at byte 5.
+inline bool decodeSide(PadInput &out, int8_t &battery, uint16_t pid, const Calibration &cal,
+                       const uint8_t *data, size_t length) {
+  if (!data || length != SideReportBytes || (pid != Left && pid != Right)) return false;
+
+  const bool left = pid == Left;
+  const uint8_t primary = data[2], secondary = data[3];
+  static constexpr uint16_t faces[][4] = {
+    {GIP_BTN_B, GIP_BTN_Y, GIP_BTN_A, GIP_BTN_X}, // Left CCW: down, right, left, up
+    {GIP_BTN_X, GIP_BTN_A, GIP_BTN_Y, GIP_BTN_B}  // Right CW: B, A, Y, X
+  };
+  PadInput p{};
+  for (int bit = 0; bit < 4; ++bit)
+    if (primary & (1u << bit)) p.buttons |= faces[left ? 0 : 1][bit];
+  p.lt = primary & 0x10 ? 1023 : 0;  // L or R
+  p.rt = primary & 0x20 ? 1023 : 0;  // ZL or ZR
+  if (primary & 0x40) p.buttons |= left ? GIP_BTN_VIEW : GIP_BTN_MENU;
+  if (primary & 0x80) p.buttons |= GIP_BTN_L3;
+  if (secondary & 0x80) p.buttons |= GIP_BTN_LB;  // SL
+  if (secondary & 0x40) p.buttons |= GIP_BTN_RB;  // SR
+  p.share = left && (secondary & 1);
+  p.guide = !left && (secondary & 1);
+
+  const auto a = detail::readStick(cal.primary, data + 5);
+  p.lx = detail::axis(left ? -a.y : a.y);
+  p.ly = detail::axis(left ? -a.x : a.x);
+  const int level = (data[1] >> 2) & 15; // native 0–9, ignoring charge/power flags
+  battery = level > 9 ? -1 : level < 2 ? 0 : level < 5 ? 1 : level < 7 ? 2 : 3;
+  out = p;
   return true;
 }
 
