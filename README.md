@@ -2,26 +2,42 @@
 
 CrossPad turns a **LILYGO T-Dongle-S3** into a USB receiver for Xbox One and Xbox Series controllers over native Xbox Wireless. The dongle handles pairing and sends gamepad input over USB. No companion app is required to play.
 
-In **Mixed** mode, CrossPad also listens for Switch 2 Pro Controllers and individual Joy-Con 2 controllers over Bluetooth LE. Nintendo input and mixed multiplayer are experimental. For Xbox Wireless alone, hold BOOT for 5 seconds and release before 8 seconds.
+In **Mixed** mode, CrossPad also listens for Switch 2 Pro Controllers and individual Joy-Con 2 controllers over Bluetooth LE. **Nintendo input is experimental.** Both Joy-Con 2 halves paired in a development build, but neither delivered playable input during testing. For Xbox Wireless alone, hold BOOT for 5 seconds and release before 8 seconds.
 
-![CrossPad LCD previews showing pairing, a mixed controller list and Xbox-only play](docs/tdongle/status.png)
+![CrossPad on the T-Dongle-S3 showing waiting, pairing, mixed XInput and Switch 2 Pro screens](docs/tdongle/board-previews.svg)
+
+*Simulated [LCD screens](docs/tdongle/status.png) on [LILYGO’s product photo](https://lilygo.cc/cdn/shop/files/T-Dongle-LILYGO_2.jpg?v=1706175550). The player counts and signal readings are examples.*
 
 ## [Open the USB configurator](https://grippy98.github.io/CrossPad/)
 
-Use desktop Chrome with CrossPad in **USB HID** mode and firmware **v0.2.0-beta.1 or later**. Select **Connect USB** and pick CrossPad. Choose **Try demo** to preview Xbox Series, Switch 2 Pro and individual or paired Joy-Con 2 views without hardware.
+Open the site in desktop Chrome or Edge. With CrossPad in **USB HID** mode on **v0.2.0-beta.1 or later**, choose **Pair controller** from any tab. If disconnected, select **CrossPad** in the serial port picker. Pairing starts automatically after the site verifies the connection. Follow the on-screen instructions, watch for the player number and controller name, or choose **Stop pairing** to end the countdown early.
 
-Test buttons, sticks, triggers and Xbox rumble. Pair controllers, switch input and output modes, or choose **Button mapping → Swap A/B → Save mapping**. One layout is stored on the dongle for all players and USB modes. [Setup and limitations](T-Dongle-S3.md#web-configurator) · [Web source and protocol](web/README.md)
+| USB output | Configure and pair on the web | Pair with BOOT | Flash from the web |
+|---|---|---|---|
+| USB HID | Yes | Yes | Yes |
+| Windows XInput | Switch to USB HID first | Yes | Yes |
+| Switch 2 Pro | Switch to USB HID first | Yes | Yes |
+
+Flashing temporarily stops gameplay. All three modes can enter the ESP32-S3 bootloader, which provides its own USB port.
+
+Choose **Connect USB** to test buttons, sticks, triggers and Xbox rumble without starting pairing. You can switch modes or use **Button mapping → Swap A/B → Save mapping**. One layout applies to all players and USB modes. With no controller connected, the preview selector shows the available layouts. [Setup and limitations](T-Dongle-S3.md#web-configurator) · [Web source and protocol](web/README.md)
 
 ## Install
 
-Download the [CrossPad firmware and checksums](https://github.com/Grippy98/CrossPad/releases) and [verify the files](T-Dongle-S3.md#verify-the-download). Use the **standard 16 MB T-Dongle-S3 with a 160 × 80 display**. These images target that board only.
+The web installer serves [v0.2.0-beta.1](https://github.com/Grippy98/CrossPad/releases/tag/v0.2.0-beta.1). The Joy-Con 2 changes on `main` are under development. Installing the published version over a development build replaces those changes.
+
+Use the **standard 16 MB T-Dongle-S3 with a 160 × 80 display**. Choose **Flash firmware** in the [web configurator](https://grippy98.github.io/CrossPad/). If connected in USB HID mode, select **Restart in bootloader**. From any running CrossPad mode, including Switch 2 Pro, you can also hold **BOOT for 10 seconds** until the display goes dark. For a new board, hold BOOT while plugging it in, then release.
+
+Choose **Select bootloader port** and pick **Espressif USB JTAG/serial**. **Update applications** preserves settings on a matching installation. **Full install** is for a new board or a reset and **erases pairings and settings**. Follow the [browser installation guide](T-Dongle-S3.md#flash-firmware-in-the-browser) through verification before unplugging.
+
+For a command-line installation, download the [CrossPad firmware and checksums](https://github.com/Grippy98/CrossPad/releases) and [verify the files](T-Dongle-S3.md#verify-the-download).
 
 | Installation | Image | Address |
 |---|---|---|
 | [First install or full reinstall](T-Dongle-S3.md#first-install-or-full-reinstall) | `CrossPad-T-Dongle-S3.bin` | `0x0` |
 | [Update a matching three-slot installation](T-Dongle-S3.md#updating-an-existing-three-mode-bridge) | `CrossPad-T-Dongle-S3-apps.bin` | `0x10000` |
 
-**A full installation clears saved pairings and settings.** Before using the update image, verify the existing partition table as described in the [installation guide](T-Dongle-S3.md#updating-an-existing-three-mode-bridge).
+Before using the update image manually, verify the existing partition table as described in the [installation guide](T-Dongle-S3.md#updating-an-existing-three-mode-bridge).
 
 To build both images from source, install PlatformIO Core 6, Python 3 and esptool 5. Run these commands from the repository root.
 
@@ -53,7 +69,11 @@ The tester pulses the left grip, right grip, left trigger and right trigger in o
 
 ## Test status
 
-On a standard T-Dongle-S3, macOS detected all three USB modes and a paired Xbox controller sent input in HID mode. Some wireless reports were missed. Physical Nintendo pairing, mixed gameplay, Switch 2 console recognition and Windows game compatibility still need hardware testing. See [what was verified](T-Dongle-S3.md#what-was-verified).
+- **Xbox Wireless** — macOS detected all three USB modes on a standard T-Dongle-S3. A paired Xbox controller sent input in HID mode. Some wireless reports were missed.
+- **Joy-Con 2** — both halves were saved alongside the Xbox controller, but the dongle timed out waiting for input. A saved controller only appears as a player once CrossPad receives usable input. The latest changes to BLE startup still need a hardware check.
+- **Web installer** — both installation paths passed in a browser with a simulated USB device. Physical updates used the command-line tool.
+
+Switch 2 Pro Controller input, mixed gameplay, Switch 2 console recognition and Windows game compatibility remain unverified. See [hardware and software tests](T-Dongle-S3.md#what-was-verified).
 
 ## Credits
 

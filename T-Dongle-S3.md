@@ -1,27 +1,44 @@
 # CrossPad for LILYGO T-Dongle-S3
 
-[First install](#first-install-or-full-reinstall) · [Update](#updating-an-existing-three-mode-bridge) · [Configurator](#web-configurator) · [Controls](#start-playing) · [USB modes](#usb-modes) · [Build and test](#build-and-test)
+[Web installer](#flash-firmware-in-the-browser) · [Configurator](#web-configurator) · [Controls](#start-playing) · [USB modes](#usb-modes) · [Manual install](#verify-the-download) · [Build and test](#build-and-test)
 
-In **Mixed** mode, CrossPad receives Xbox One and Xbox Series controllers over native Xbox Wireless and Switch 2 Pro Controllers and individual Joy-Con 2 controllers over Bluetooth LE. Each controller gets its own player slot. Both radios share one antenna. Nintendo input and mixed multiplayer are experimental.
+In **Mixed** mode, CrossPad receives Xbox One and Xbox Series controllers over native Xbox Wireless and scans for Switch 2 Pro Controllers and individual Joy-Con 2 controllers over Bluetooth LE. Both radios share one antenna. **Nintendo input and mixed multiplayer are experimental.** Joy-Con 2 pairing can complete without a usable input stream. See [test results](#what-was-verified).
 
 **USB output** is a separate setting. Choose USB HID or Windows XInput for multiple players. The Switch 2 Pro output presents just one wired controller to a console. No PC helper is needed for normal play.
 
 This build targets the [standard 16 MB T-Dongle-S3](https://github.com/Xinyuan-LilyGO/T-Dongle-S3/blob/main/docs/en/t-dongle-s3/REAMDE.MD) with the 160 × 80 ST7735 display. The Plus, Dual, 4 MB and T-Embed boards are outside the tested configuration.
 
+## Flash firmware in the browser
+
+Open the [CrossPad configurator](https://grippy98.github.io/CrossPad/) directly in desktop Chrome or Edge. Close serial monitors, pairing helpers and other tabs using the dongle. Choose **Flash firmware** on any tab. The version beside **LILYGO T-Dongle-S3** is the release the site will install. Click it for release notes.
+
+1. Enter the bootloader using the option that matches your setup.
+   - **Connected through USB HID** — Save any pending mapping changes before restarting. Choose **Restart in bootloader**. The configurator releases the CrossPad serial port.
+   - **Running CrossPad in any mode**, including XInput or Switch 2 Pro — Hold **BOOT continuously for 10 seconds**. Keep holding past the pairing and input prompts. Release when the display goes dark. You can skip **Connect USB**.
+   - **New board or recovery** — Hold BOOT while plugging in the dongle, then release it. The display stays dark.
+2. Choose **Select bootloader port** and pick **Espressif USB JTAG/serial** (`303A:1001`). This is a separate port from the CrossPad configuration port. If it is missing, repeat the new-board procedure and reopen the picker.
+3. Wait for **ESP32-S3 · 16 MB detected**. Check the physical board model yourself. Other boards can have the same chip and capacity.
+4. Select the installation type and tick the confirmation box.
+   - **Update applications → Install update** writes all three apps and preserves pairings, the saved USB and input modes, and button mappings. The site enables this option only when the installed partition table matches CrossPad exactly.
+   - **Full install → Erase settings and install** replaces the firmware and **clears saved pairings and settings**. Use this for a new board or an intentional reset. If you expected an update and it is unavailable, close the installer to keep the current data.
+5. Leave the dongle plugged in and the tab open until **Firmware installed and verified** appears. Verification continues after 100% write progress. Choose **Done**, then unplug and reconnect with **BOOT released**. An update starts in the saved USB mode. A full install starts in USB HID with Mixed input.
+
+The site checks the downloaded image, embedded partition table and application region against the release sizes and SHA-256 hashes. It uses [Espressif’s esptool-js](https://github.com/espressif/esptool-js) to inspect the chip, reject protected boards, check flash capacity, read the partition table and verify the written data. If writing is interrupted, use the recovery procedure in step 1 and start again. [Manual installation with esptool](#verify-the-download) is also available.
+
 ## Web configurator
 
-1. Install **v0.2.0-beta.1 or later**. If you already have the original three-slot prerelease, [check the partition table and update the applications](#updating-an-existing-three-mode-bridge) to preserve your pairings.
-2. Plug in CrossPad and tap BOOT with the display lit until **USB HID** appears. Close serial monitors and the pairing helper. In desktop Chrome open the [CrossPad configurator](https://grippy98.github.io/CrossPad/), click **Connect USB** and choose CrossPad. The page uses [Web Serial](https://developer.chrome.com/docs/capabilities/serial) over USB. The controller data and settings stay on your computer and dongle.
-3. **Device settings** shows the saved controller counts, BLE state and firmware version. Choose **Pair controller** and put the controller in pairing mode. Use the same button to stop the countdown.
+1. [Install or update CrossPad](#flash-firmware-in-the-browser) to **v0.2.0-beta.1 or later**. Plug in the dongle and tap BOOT with the display lit until **USB HID** appears. Only this mode provides the configuration port. Close serial monitors and the pairing helper.
+2. Open the [CrossPad configurator](https://grippy98.github.io/CrossPad/) in desktop Chrome or Edge. Choose **Pair controller** from any tab to begin pairing, or **Connect USB** to configure without starting pairing. If disconnected, select **CrossPad** (`303A:4010`) in the [Web Serial](https://developer.chrome.com/docs/capabilities/serial) picker. The page verifies the dongle before sending pairing commands. Controller data and settings stay on your computer and dongle.
+3. **Pair controller** opens a 60-second window. Hold **Pair** on Xbox until its light flashes quickly. For Switch 2 controllers, check **Mixed** and **Bluetooth LE** in **Device settings**, then hold **SYNC** until the player lights cycle. Pair each Joy-Con 2 separately. The page shows the remaining time and reports each new controller’s name and player number. **Controller test** selects the new player. Choose **Stop pairing** to close the window early.
 4. **Controller test** lets you select the player and see physical buttons, sticks, triggers, battery, signal and input reports per second. LB and RB light independently of LT and RT. Trigger bars show how far each trigger is pressed. Select a motor to pulse an Xbox grip or trigger for about half a second. In the Joy-Con 2 pair view the other half appears beside the selected player. Each remains a separate gamepad. The numerical readings follow the selected player.
 5. **Button mapping** lets you click a control or choose an assignment from the list. **Swap A/B** exchanges the first two assignments. Press it again to undo. **Reset to default** prepares the original layout. **Save mapping** writes the shared layout and checks it by reading it back. Changes take effect immediately and survive restart.
-6. Under **Device settings**, choose Mixed or Xbox only and select USB HID, XInput or Switch 2 Pro. **Apply and restart** disconnects USB. To make further changes, return to USB HID with BOOT and connect again.
+6. **Device settings** shows the installed firmware version, saved controller counts and Bluetooth LE status. Choose Mixed or Xbox only and select USB HID, XInput or Switch 2 Pro. **Apply and restart** disconnects USB. To make further changes, return to USB HID with BOOT and connect again.
 
 The map applies to **all controllers and all three outputs**. It changes the 16 digital buttons, including stick clicks, D-pad and Guide. Sticks and triggers retain their analog values. Nintendo labels show the corresponding Xbox position in parentheses. The Switch 2 USB output subsequently converts Xbox positions to Nintendo positions. XInput has no Share output. The Nintendo C button is shown for orientation only.
 
 **Disconnect** releases the serial port for another app. Closing the tab or window, refreshing or navigating away also initiates release. Switching tabs and minimizing the browser keep the connection active. A browser may remember permission for this site even after the port is closed.
 
-**Try demo** uses simulated controllers and never writes settings. The preview selector also works offline from the dongle. If the serial picker does not appear, cancel and open the page directly in desktop Chrome. The original v0.1.0-beta.1 firmware cannot answer the configuration handshake. See [local setup and the protocol](web/README.md).
+Without a controller connected, use the preview selector to inspect the layouts. Live readings require a connected controller. If the serial picker does not appear, cancel and open the page directly in desktop Chrome. The original v0.1.0-beta.1 firmware cannot answer the configuration handshake. Use **Flash firmware** and the physical BOOT button to update it. See [local setup and the protocol](web/README.md).
 
 ## Start playing
 
@@ -43,7 +60,7 @@ Changing modes disconnects USB briefly and restarts the radio. Choose a mode bef
 - Only the [Switch 2 generation uses BLE](https://github.com/ricardoquesada/bluepad32/blob/main/docs/supported_gamepads.md#bluetooth-gamepads-and-their-protocols). Original Switch Joy-Con and Pro Controllers require Bluetooth Classic, which [the ESP32-S3 lacks](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/bt-architecture/overview.html). Motion, mouse mode, HD rumble, C and back buttons are outside this input mapping.
 - The dongle listens for new Switch 2 devices only during pairing. It scans less while playing and stops scanning when all remembered Nintendo controllers are connected or the three BLE links are occupied. The radio must share airtime. If Xbox inputs become unreliable, close pairing or use Xbox only.
 
-### Pair from a computer without pressing BOOT
+### Pair from the command line
 
 In USB HID mode, close any serial monitor and run the following from the project directory with Python 3 and pyserial installed.
 
@@ -59,9 +76,9 @@ Use the Pair or SYNC steps above. The helper opens pairing over the serial conso
 
 The screen and RGB light turn off after **30 seconds without a button press**. Controller input continues without waking the screen. The first short tap wakes the screen without switching modes. A long press from sleep can still start pairing. The pairing window continues while the screen is off.
 
-![Simulated waiting, pairing, XInput and Switch 2 Pro screens](docs/tdongle/status.png)
+![Simulated waiting, pairing, XInput and Switch 2 Pro screens on a T-Dongle-S3](docs/tdongle/board-previews.svg)
 
-These previews use the firmware's drawing code and simulated controller readings.
+These previews use the firmware's drawing code and simulated controller readings on [LILYGO’s product photo](https://lilygo.cc/cdn/shop/files/T-Dongle-LILYGO_2.jpg?v=1706175550). [View the LCD frames at full size](docs/tdongle/status.png).
 
 - The top line shows the selected mode and the host USB state. USB OK means the host configured the device. It does not guarantee a game accepted it.
 - The count covers all ready controllers. MIXED shows the controller type beside each player. XBOX means only Xbox Wireless is enabled. BLE OFF indicates a Bluetooth startup problem. The saved count while waiting includes remembered controllers for the current input mode.
@@ -108,6 +125,10 @@ Windows XInput supports two grip motors through its normal output packet. No Win
 
 ## What was verified
 
+On the development builds following v0.2.0-beta.1, both Joy-Con 2 halves completed enrollment and were remembered alongside an Xbox controller. During reconnection tests the dongle timed out before receiving a usable input report. **Saved Switch 2** counts stored pairings, while **Connected** counts controllers sending usable input. The latest changes to the Bluetooth link and report rate still need testing with the controllers.
+
+The web installer passed both installation paths in a browser with a simulated ESP32-S3. Automated tests check release hashes, hardware rejection, the partition guard, preservation of settings, interrupted sessions and verification of the written image. Physical updates used command-line esptool. A browser flash to a real board remains unverified.
+
 With v0.2.0-beta.1, all three application images verified against the board. The physical dongle retained the Xbox pairing, a swapped A/B layout survived an Xbox-only restart, and the original layout and Mixed mode were restored. The web serial client also passed a live test through a local serial transport, including polling, pairing start and stop, a timed motor command and mapping readback. The public configurator also connected to a real dongle in the in-app browser and displayed live Xbox stick and trigger readings. Standalone Chrome and the updated window-close handling still need end-to-end hardware checks.
 
 On a 16 MB T-Dongle-S3, esptool verified the bootloader, partition table, initial boot data and all three apps after programming. During physical button tests, macOS enumerated USB HID (`303a:4010`), XInput (`045e:028e`) and Switch 2 Pro (`057e:2069`). Switch 2 Pro returned after repeated USB reconnects. In HID mode, one saved Xbox controller reached the ready state. The dongle received input, reported signal and battery levels, and sent USB reports. There were gaps in the radio packets during the short sample.
@@ -116,7 +137,7 @@ On macOS, a physical Xbox Wireless controller responded to both grip motors and 
 
 The mixed-mode update preserved the HID selection and saved Xbox pairing. After restart the dongle reported BLE enabled, four HID slots, and one Xbox controller ready. During a BLE pairing scan the bridge received 797 Xbox inputs with gaps in the radio sequence. This sample does not measure latency or simultaneous gameplay.
 
-Host tests exercise discovery and filtering of all three Nintendo models, stick calibration, sideways mapping, separate Xbox and Nintendo slots, input timing and disconnect handling. They also cover the button and display logic, including a wake-only tap, the 30-second deadline and timer rollover. Switch 2 tests cover the descriptors, command handling, player selection, buttons, triggers, sticks and neutral input on disconnect. Physical Nintendo pairing and reconnection, simultaneous Xbox and Nintendo gameplay, actual Switch 2 console recognition, Windows game compatibility and end-to-end latency remain unverified.
+Host tests exercise discovery and filtering of all three Nintendo models, stick calibration, sideways mapping, separate Xbox and Nintendo slots, input timing and disconnect handling. They also cover the button and display logic, including a wake-only tap, the 30-second deadline and timer rollover. Switch 2 tests cover the descriptors, command handling, player selection, buttons, triggers, sticks and neutral input on disconnect. Switch 2 Pro Controller input, simultaneous Xbox and Nintendo gameplay, actual Switch 2 console recognition, Windows game compatibility and end-to-end latency remain unverified.
 
 ## Verify the download
 
@@ -126,7 +147,7 @@ Download both firmware images, `partitions.bin` and `SHA256SUMS` from the [same 
 
 Use `CrossPad-T-Dongle-S3-apps.bin` at `0x10000` to preserve pairings, the USB selection and settings on a board with the **same three-slot partition layout**. The image includes all three applications.
 
-Hold BOOT while plugging in the dongle and release it when the ROM serial port appears. Use [esptool 5](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/basic-commands.html) and replace `PORT` with that port. Use `partitions.bin` from the same prerelease as the update image. For a local build, use the partition table from `.pio/build/tdongle_s3/partitions.bin`.
+Hold BOOT for 10 seconds in any CrossPad mode, or hold BOOT while plugging in the dongle. Release it when the ROM serial port appears. Use [esptool 5](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/esptool/basic-commands.html) and replace `PORT` with that port. Use `partitions.bin` from the same prerelease as the update image. For a local build, use the partition table from `.pio/build/tdongle_s3/partitions.bin`.
 
 First check the board and partition table.
 
@@ -178,6 +199,8 @@ python3 tools/pack_tdongle.py
 The packer checks the ESP32-S3 image headers and digests, verifies mode tags and offsets, and compares every byte after merging. It writes `CrossPad-T-Dongle-S3.bin`, `CrossPad-T-Dongle-S3-apps.bin`, `partitions.bin` and `SHA256SUMS` under `dist/tdongle-s3/`. The host display checks render simulated screens in `.pio/tdongle-tests/`.
 
 The three 3 MiB app slots begin at `0x10000`, `0x310000` and `0x610000`. They share NVS. The ESP-IDF boot selector validates the next image and persists the selection before restarting. If a tag is missing or the next image is invalid, the bridge keeps the current mode. All app slots are in use, so generic OTA tools would overwrite another mode.
+
+For the [web installer tests](web/README.md#development), run `npm ci`, `npm run firmware` and `npm test` in `web/` with Node.js 24. Staging checks the pinned release, including the version reported by the HID application. If the local images differ, staging downloads the published release from GitHub.
 
 ## Hardware and sources
 
