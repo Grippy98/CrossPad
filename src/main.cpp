@@ -21,6 +21,10 @@
 #include "dlog.h"
 #include "ble.h"
 #include "nintendo.h"
+#include "configurator.h"
+#ifdef TDONGLE_S3
+#include "remap.h"
+#endif
 #if HAS_SCREEN
 #include "updater.h"
 static bool updMode = false;     // update mode: Xbox radio and USB are off; the board downloads a new version
@@ -122,6 +126,7 @@ void setup() {
 #endif
   pairing_begin();
 #ifdef TDONGLE_S3
+  remap_begin();
   nintendo_begin();  // BLE before reinitializing Wi-Fi for coexistence
 #endif
 #if defined(TDONGLE_S3) && (defined(XINPUT_MODE) || defined(SWITCH2_MODE))
@@ -235,8 +240,16 @@ void loop() {
   boot_mark(9);
   stats_tick();
 
+#ifdef CROSSPAD_CONFIGURATOR
+  configurator_tick();
+  // Bound serial work so a busy host cannot starve radio processing.
+  for (int i = 0; i < 64 && USBSerial.available(); ++i) {
+    char c = USBSerial.read();
+    if (configurator_byte(c)) continue;
+#else
   while (USBSerial.available()) {
     char c = USBSerial.read();
+#endif
     if (c == 'p') { if (pairing_active()) pairing_stop(); else pairing_start(settings_pair_ms()); USBSerial.printf("pairing=%d\n", pairing_active()); }
     else if (c == 'f') {
       pairing_stop();

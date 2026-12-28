@@ -6,6 +6,12 @@ In **Mixed** mode, CrossPad also listens for Switch 2 Pro Controllers and indivi
 
 ![CrossPad LCD previews showing pairing, a mixed controller list and Xbox-only play](docs/tdongle/status.png)
 
+## [Open the USB configurator](https://grippy98.github.io/CrossPad/)
+
+Use desktop Chrome with CrossPad in **USB HID** mode and firmware **v0.2.0-beta.1 or later**. Select **Connect USB** and pick CrossPad. Choose **Try demo** to preview Xbox Series, Switch 2 Pro and individual or paired Joy-Con 2 views without hardware.
+
+Test buttons, sticks, triggers and Xbox rumble. Pair controllers, switch input and output modes, or choose **Button mapping → Swap A/B → Save mapping**. One layout is stored on the dongle for all players and USB modes. [Setup and limitations](T-Dongle-S3.md#web-configurator) · [Web source and protocol](web/README.md)
+
 ## Install
 
 Download the [CrossPad firmware and checksums](https://github.com/Grippy98/CrossPad/releases) and [verify the files](T-Dongle-S3.md#verify-the-download). Use the **standard 16 MB T-Dongle-S3 with a 160 × 80 display**. These images target that board only.

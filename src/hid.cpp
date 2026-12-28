@@ -7,6 +7,7 @@
 #include "pairing.h"
 #include "nintendo.h"
 #include "usb_rumble.h"
+#include "remap.h"
 
 extern "C" bool tud_hid_n_ready(uint8_t instance);
 extern "C" bool tud_hid_n_report(uint8_t instance, uint8_t report_id, void const *report, uint16_t len);
@@ -122,7 +123,11 @@ static void build(Rep &r, const Pad &p) {
   memset(&r, 0, sizeof(r));
   r.hat = 8;
   if (p.stage != PAD_READY) return;
+#ifdef TDONGLE_S3
+  const PadInput in = remap_apply(p.in);
+#else
   const PadInput &in = p.in;
+#endif
   uint16_t b = in.buttons, o = 0;
   if (b & GIP_BTN_A) o |= 1 << 0;
   if (b & GIP_BTN_B) o |= 1 << 1;

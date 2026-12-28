@@ -23,6 +23,7 @@
 #include <math.h>
 #include "gip.h"
 #include "usb_rumble.h"
+#include "remap.h"
 #include <Preferences.h>
 #include "pairing.h"
 #include "USB.h"
@@ -205,7 +206,11 @@ static void build(uint8_t *r, const Pad &p) {
   memset(r, 0, 20);
   r[1] = 0x14;
   if (p.stage != PAD_READY) return;
+#ifdef TDONGLE_S3
+  const PadInput in = remap_apply(p.in);
+#else
   const PadInput &in = p.in;
+#endif
   uint16_t b = in.buttons;
   uint8_t lo = 0, hi = 0;
   if (b & GIP_BTN_DUP) lo |= 0x01;

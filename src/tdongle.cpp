@@ -1,6 +1,7 @@
 // T-Dongle-S3 board backend. This replaces the T-Embed encoder, ring and UI.
 #ifdef TDONGLE_S3
 #include "config.h"
+#include "configurator.h"
 #include "bootguard.h"
 #include "dlog.h"
 #include "hid.h"
@@ -57,6 +58,25 @@ static bool selectMode(Mode mode) {
   // This validates the selected image and persists the choice in otadata.
   return esp_ota_set_boot_partition(target) == ESP_OK;
 }
+
+void tdongle_restart() {
+  tud_disconnect();
+  delay(500);  // Let the host observe the detach before changing descriptors.
+  ESP.restart();
+}
+
+#ifdef CROSSPAD_CONFIGURATOR
+bool tdongle_set_modes(bool mixed, uint8_t output) {
+  if (output > static_cast<uint8_t>(Mode::Switch2)) return false;
+  const bool old = nintendo_mixed();
+  if (old != mixed && !nintendo_save_mixed(mixed)) return false;
+  if (output && !selectMode(static_cast<Mode>(output))) {
+    if (old != mixed && !nintendo_save_mixed(old)) dlog("Input mode rollback failed");
+    return false;
+  }
+  return true;
+}
+#endif
 
 // The LCD task exclusively owns SPI. A full 160x80 refresh takes about 8 ms
 // on the wire, so the gamepad loop posts snapshots without waiting for SPI.
@@ -194,9 +214,7 @@ void knob_tick() {
     }
     snapshot(input ? DisplayState::SwitchingInput : DisplayState::Switching, millis());
     pixel(0xa84aff);
-    tud_disconnect();
-    delay(500);  // let the host observe the detach before changing descriptors
-    ESP.restart();
+    tdongle_restart();
   }
 }
 

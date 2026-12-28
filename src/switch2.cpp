@@ -4,6 +4,7 @@
 // itself based on PicoSwitch2. See third_party/Switch2/ for changes and licenses.
 #ifdef SWITCH2_MODE
 #include "hid.h"
+#include "remap.h"
 #include "switch2_report.h"
 #include <Preferences.h>
 #include <USB.h>
@@ -185,7 +186,12 @@ void hid_task() {
     commands();
     if (!session.id || !tud_hid_ready()) return;
     uint8_t report[63];
-    switch2::input(session.id, session.count, activeSlot < 0 ? nullptr : &gip_pad(activeSlot), report);
+    Pad pad{};
+    if (activeSlot >= 0) {
+        pad = gip_pad(activeSlot);
+        pad.in = remap_apply(pad.in);
+    }
+    switch2::input(session.id, session.count, activeSlot < 0 ? nullptr : &pad, report);
     if (tud_hid_report(session.id, report, sizeof report)) {
         ++session.count;
         ++reports;

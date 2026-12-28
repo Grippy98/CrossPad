@@ -1,12 +1,25 @@
 # CrossPad for LILYGO T-Dongle-S3
 
-[First install](#first-install-or-full-reinstall) · [Update](#updating-an-existing-three-mode-bridge) · [Controls](#start-playing) · [USB modes](#usb-modes) · [Build and test](#build-and-test)
+[First install](#first-install-or-full-reinstall) · [Update](#updating-an-existing-three-mode-bridge) · [Configurator](#web-configurator) · [Controls](#start-playing) · [USB modes](#usb-modes) · [Build and test](#build-and-test)
 
 In **Mixed** mode, CrossPad receives Xbox One and Xbox Series controllers over native Xbox Wireless and Switch 2 Pro Controllers and individual Joy-Con 2 controllers over Bluetooth LE. Each controller gets its own player slot. Both radios share one antenna. Nintendo input and mixed multiplayer are experimental.
 
 **USB output** is a separate setting. Choose USB HID or Windows XInput for multiple players. The Switch 2 Pro output presents just one wired controller to a console. No PC helper is needed for normal play.
 
 This build targets the [standard 16 MB T-Dongle-S3](https://github.com/Xinyuan-LilyGO/T-Dongle-S3/blob/main/docs/en/t-dongle-s3/REAMDE.MD) with the 160 × 80 ST7735 display. The Plus, Dual, 4 MB and T-Embed boards are outside the tested configuration.
+
+## Web configurator
+
+1. Install **v0.2.0-beta.1 or later**. If you already have the original three-slot prerelease, [check the partition table and update the applications](#updating-an-existing-three-mode-bridge) to preserve your pairings.
+2. Plug in CrossPad and tap BOOT with the display lit until **USB HID** appears. Close serial monitors and the pairing helper. In desktop Chrome open the [CrossPad configurator](https://grippy98.github.io/CrossPad/), click **Connect USB** and choose CrossPad. The page uses [Web Serial](https://developer.chrome.com/docs/capabilities/serial) over USB. The controller data and settings stay on your computer and dongle.
+3. **Device settings** shows the saved controller counts, BLE state and firmware version. Choose **Pair controller** and put the controller in pairing mode. Use the same button to stop the countdown.
+4. **Controller test** lets you select the player and see physical buttons, sticks, triggers, battery, signal and input reports per second. Select a motor to pulse an Xbox grip or trigger for about half a second. In the Joy-Con 2 pair view the other half appears beside the selected player. Each remains a separate gamepad. The numerical readings follow the selected player.
+5. **Button mapping** lets you click a control or choose an assignment from the list. **Swap A/B** exchanges the first two assignments. Press it again to undo. **Reset to default** prepares the original layout. **Save mapping** writes the shared layout and checks it by reading it back. Changes take effect immediately and survive restart.
+6. Under **Device settings**, choose Mixed or Xbox only and select USB HID, XInput or Switch 2 Pro. **Apply and restart** disconnects USB. To make further changes, return to USB HID with BOOT and connect again.
+
+The map applies to **all controllers and all three outputs**. It changes the 16 digital buttons, including stick clicks, D-pad and Guide. Sticks and triggers retain their analog values. Nintendo labels show the corresponding Xbox position in parentheses. The Switch 2 USB output subsequently converts Xbox positions to Nintendo positions. XInput has no Share output. The Nintendo C button is shown for orientation only.
+
+**Try demo** uses simulated controllers and never writes settings. The preview selector also works offline from the dongle. If the serial picker does not appear, cancel and open the page directly in desktop Chrome. The original v0.1.0-beta.1 firmware cannot answer the configuration handshake. See [local setup and the protocol](web/README.md).
 
 ## Start playing
 
@@ -93,6 +106,8 @@ Windows XInput supports two grip motors through its normal output packet. No Win
 
 ## What was verified
 
+With v0.2.0-beta.1, all three application images verified against the board. The physical dongle retained the Xbox pairing, a swapped A/B layout survived an Xbox-only restart, and the original layout and Mixed mode were restored. The web serial client also passed a live test through a local serial transport, including polling, pairing start and stop, a timed motor command and mapping readback. The native Chrome USB chooser still needs an end-to-end check.
+
 On a 16 MB T-Dongle-S3, esptool verified the bootloader, partition table, initial boot data and all three apps after programming. During physical button tests, macOS enumerated USB HID (`303a:4010`), XInput (`045e:028e`) and Switch 2 Pro (`057e:2069`). Switch 2 Pro returned after repeated USB reconnects. In HID mode, one saved Xbox controller reached the ready state. The dongle received input, reported signal and battery levels, and sent USB reports. There were gaps in the radio packets during the short sample.
 
 On macOS, a physical Xbox Wireless controller responded to both grip motors and both impulse triggers in the requested order through numbered HID writes. This observation applies to the tested controller.
@@ -147,6 +162,8 @@ Run at the source root with PlatformIO Core 6, Python 3 and esptool 5 on PATH. H
 ```sh
 pio run
 tools/test_tdongle.sh
+tools/test_configurator.sh
+tools/test_remap.sh
 tools/test_nintendo_input.sh
 tools/test_nintendo_protocol.sh
 tools/test_mixed.sh

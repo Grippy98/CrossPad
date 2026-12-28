@@ -8,3 +8,5 @@ __pycache__/
 **/.claude-flow/
 **/.swarm/
 dist/
+
+web/node_modules/

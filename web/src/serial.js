@@ -1,0 +1,199 @@
+const filter = { usbVendorId: 0x303a, usbProductId: 0x4010 }
+const upgrade = "No compatible CrossPad response. Select HID mode and update the dongle firmware."
+const lost = "Lost contact with CrossPad. Reconnect the dongle and try again."
+const closed = "The CrossPad connection is closed."
+
+function index(value, low, high) {
+  if (!Number.isInteger(value) || value < low || value > high) {
+    throw new RangeError(`Expected a whole number from ${low} to ${high}.`)
+  }
+  return value
+}
+
+function number(field, low, high) {
+  if (!/^-?\d+$/.test(field)) throw new Error(lost)
+  return index(Number(field), low, high)
+}
+
+function parseInfo(fields) {
+  const [, protocol, version, mixed, ble, xbox, nintendo, slots, map] = fields
+  if (fields.length !== 9 || protocol !== "1" || !version || !/^[A-Q]{16}$/.test(map)) {
+    throw new Error(upgrade)
+  }
+  return {
+    version, mixed: Boolean(number(mixed, 0, 1)), ble: Boolean(number(ble, 0, 1)),
+    xbox: number(xbox, 0, 8), nintendo: number(nintendo, 0, 8), slots: number(slots, 1, 8),
+    map: Array.from(map, c => c.charCodeAt(0) - 65),
+  }
+}
+
+function parseState(fields, player) {
+  const [, id, mask, pair, kind, rssi, battery, rate, buttons] = fields
+  if (fields.length !== 15 || id !== String(player)) throw new Error(lost)
+  return {
+    player, mask: number(mask, 0, 255), pair: number(pair, 0, 65535),
+    kind: number(kind, -1, 3), rssi: number(rssi, -128, 127), battery: number(battery, -1, 3),
+    rate: number(rate, 0, 65535), buttons: number(buttons, 0, 65535),
+    axes: fields.slice(9, 13).map(v => number(v, -32768, 32767) / 32768),
+    triggers: fields.slice(13).map(v => number(v, 0, 1023) / 1023),
+  }
+}
+
+export async function connectUSB(onDisconnect, signal) {
+  const serial = globalThis.navigator?.serial
+  if (!serial) throw new Error("Web Serial requires a supported browser such as desktop Chrome or Edge on HTTPS or localhost.")
+  let port
+  try {
+    // Web Serial's picker has no AbortSignal of its own. If an embedded
+    // browser never shows it, allow cancellation without opening a late port.
+    const choice = serial.requestPort({ filters: [filter] })
+    if (signal) {
+      signal.throwIfAborted()
+      let cancel
+      try {
+        const cancelled = new Promise((_, reject) => {
+          cancel = () => reject(signal.reason)
+          signal.addEventListener("abort", cancel, { once: true })
+        })
+        port = await Promise.race([choice, cancelled])
+      } finally { signal.removeEventListener("abort", cancel) }
+    } else port = await choice
+  } catch (error) {
+    if (error.name === "NotFoundError") throw new Error("No port selected. Choose CrossPad in HID mode to connect.")
+    throw error
+  }
+  try {
+    await port.open({ baudRate: 115200 })
+  } catch {
+    throw new Error("Could not open CrossPad. Close other tabs and serial monitors using the dongle, then retry.")
+  }
+
+  let reader, writer, pending, closing, hello
+  let verified = false
+  let restarting = false
+  let queue = Promise.resolve()
+  const encoder = new TextEncoder()
+  const disconnected = () => shutdown(new Error(lost))
+
+  function shutdown(error) {
+    if (closing) return closing
+    port.removeEventListener("disconnect", disconnected)
+    pending?.reject(error || new Error(closed))
+    closing = (async () => {
+      try { await reader?.cancel() } catch { /* already disconnected */ }
+      reader?.releaseLock()
+      writer?.releaseLock()
+      try { await port.close() } catch { /* already disconnected */ }
+      if (error && verified && !restarting) onDisconnect?.(error)
+    })()
+    return closing
+  }
+
+  async function readLines() {
+    const decoder = new TextDecoder()
+    let tail = ""
+    try {
+      while (!closing) {
+        const { value, done } = await reader.read()
+        if (done) break
+        const lines = (tail + decoder.decode(value, { stream: true })).split("\n")
+        tail = lines.pop()
+        if (tail.length > 1024) tail = "…" // discard oversized console lines
+        for (const raw of lines) {
+          const line = raw.replace(/\r$/, "")
+          if (!pending || !(line.startsWith(pending.prefix) || line.startsWith("@E,"))) continue
+          if (line === "@S,OK") restarting = true
+          pending.resolve(line)
+          pending = null
+        }
+      }
+    } catch { /* read failure or unplug */ }
+    disconnected()
+  }
+
+  // No transaction IDs on the wire. A timeout invalidates the connection so
+  // a late response can never be mistaken for a subsequent poll or write.
+  async function exchange(command, parse) {
+    if (closing) throw new Error(closed)
+    let timer
+    let line
+    try {
+      line = await new Promise((resolve, reject) => {
+        const reply = new Promise(received => {
+          pending = { prefix: command.slice(0, 2) + ",", resolve: received, reject }
+        })
+        timer = setTimeout(() => reject(new Error(verified ? lost : upgrade)), 2000)
+        const sent = writer.write(encoder.encode(command + "\n"))
+        Promise.all([reply, sent]).then(([response]) => resolve(response), reject)
+      })
+    } catch (error) {
+      const failure = new Error(!verified ? upgrade : closing ? error.message : lost)
+      await shutdown(failure)
+      throw failure
+    } finally {
+      clearTimeout(timer)
+      pending = null
+    }
+    if (line.startsWith("@E,")) throw new Error(verified ? line.slice(3) || "CrossPad rejected the command." : upgrade)
+    try {
+      if (parse) return parse(line.split(","))
+      if (line !== command.slice(0, 2) + ",OK") throw new Error(lost)
+      if (restarting) await shutdown()
+    } catch {
+      const failure = new Error(verified ? lost : upgrade)
+      await shutdown(failure)
+      throw failure
+    }
+  }
+
+  function request(command, parse) {
+    const task = queue.then(() => exchange(command, parse))
+    queue = task.catch(() => {}) // @E rejects one request without poisoning the queue
+    return task
+  }
+
+  try {
+    reader = port.readable.getReader()
+    writer = port.writable.getWriter()
+    port.addEventListener("disconnect", disconnected)
+    readLines()
+    // This is the only command safe to send to a legacy serial console.
+    hello = await request("@H", parseInfo)
+    if (closing) throw new Error(lost)
+    verified = true
+  } catch (error) {
+    await shutdown()
+    throw error
+  }
+
+  return {
+    close: () => shutdown(),
+    async info() {
+      if (closing) throw new Error(closed)
+      if (!hello) return request("@H", parseInfo)
+      const result = hello
+      hello = null
+      return result
+    },
+    async poll(player) {
+      return request("@T" + index(player, 1, 8), fields => parseState(fields, player))
+    },
+    async pair(start) {
+      if (typeof start !== "boolean") throw new TypeError("Expected a pairing switch.")
+      return request(start ? "@P1" : "@P0")
+    },
+    async motor(player, motor) {
+      return request("@V" + index(player, 1, 8) + index(motor, 0, 3))
+    },
+    async map(values) {
+      if (!Array.isArray(values) || values.length !== 16) throw new RangeError("Expected 16 button assignments.")
+      const encoded = Array.from(values, v => String.fromCharCode(65 + index(v, 0, 16))).join("")
+      hello = null
+      return request("@M" + encoded)
+    },
+    async modes(mixed, output) {
+      if (typeof mixed !== "boolean") throw new TypeError("Expected a mixed input switch.")
+      return request("@S" + Number(mixed) + index(output, 0, 2))
+    },
+  }
+}
