@@ -35,7 +35,7 @@ struct Command {
     if (!n) return false;
     op = data[0];
     switch (op) {
-      case 'H': return n == 1;
+      case 'H': case 'C': return n == 1;
       case 'M':
         if (n != 17) return false;
         for (int i = 0; i < 16; ++i) {

@@ -3,8 +3,8 @@ export const identity = labels.map((_, i) => i)
 export const names = ['Xbox Series', 'Switch 2 Pro', 'Joy-Con 2 (L)', 'Joy-Con 2 (R)']
 export const inputs = ['Xbox only', 'Mixed', 'BLE only']
 export const inputChoices = info => info?.protocol === 1 ? inputs.slice(0, 2) : inputs
-export const outputs = ['USB HID', 'XInput', 'Switch 2 Pro', 'Switch (wired)']
-export const outputChoices = info => info?.protocol === 1 ? outputs.slice(0, 3) : outputs
+export const outputs = ['USB HID', 'XInput', 'Switch 2 Pro', 'Switch (wired)', 'Switch Dual']
+export const outputChoices = info => info ? outputs.slice(0, info.outputCount) : outputs
 export const idle = { mask: 0, pair: 0, player: 1, kind: -1, buttons: 0, axes: [0, 0, 0, 0], triggers: [0, 0] }
 export const players = Array.from({ length: 8 }, (_, i) => i + 1)
 export const ready = mask => players.filter(p => mask & (1 << (p - 1)))

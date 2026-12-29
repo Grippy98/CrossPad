@@ -47,7 +47,9 @@ constexpr Profile profiles[] = {
   {usbSwitch::hid_begin, usbSwitch::hid_task, usbSwitch::hid_slots, usbSwitch::hid_pad_slot,
    usbSwitch::hid_reports_sent, usbSwitch::hid_rumble_msgs, 1},
   {usbWired::hid_begin, usbWired::hid_task, usbWired::hid_slots, usbWired::hid_pad_slot,
-   usbWired::hid_reports_sent, usbWired::hid_rumble_msgs, 1}
+   usbWired::hid_reports_sent, usbWired::hid_rumble_msgs, 1},
+  {usbWired::dual_begin, usbWired::hid_task, usbWired::hid_slots, usbWired::hid_pad_slot,
+   usbWired::hid_reports_sent, usbWired::hid_rumble_msgs, 2}
 };
 static_assert(sizeof profiles / sizeof *profiles == tdongle::outputCount, "Missing USB profile");
 
@@ -58,6 +60,10 @@ std::atomic<bool> attached{false}, configured{false};
 char boardSerial[13];
 
 const Profile &current() { return profiles[static_cast<uint8_t>(active.load())]; }
+
+bool validHidInstance(uint8_t instance) {
+  return instance == 0 || (instance == 1 && active == Mode::SwitchDual);
+}
 
 void prepare() {
   profiles[static_cast<uint8_t>(change.target)].prepare();
@@ -163,6 +169,7 @@ extern "C" void __wrap_tud_mount_cb(void) {
 extern "C" const uint8_t *tud_descriptor_device_cb() {
   switch (active.load()) {
     case Mode::XInput: return usbXinput::deviceDescriptor();
+    case Mode::SwitchDual:
     case Mode::Switch: return usbWired::deviceDescriptor();
     case Mode::Switch2: return reinterpret_cast<const uint8_t *>(&proDevice);
     default: return reinterpret_cast<const uint8_t *>(&hidDevice);
@@ -173,6 +180,7 @@ extern "C" const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
   if (index) return nullptr;
   switch (active.load()) {
     case Mode::XInput: return usbXinput::configurationDescriptor(index);
+    case Mode::SwitchDual:
     case Mode::Switch: return usbWired::configurationDescriptor();
     case Mode::Switch2: return usbSwitch::configurationDescriptor();
     default: return usbHid::configurationDescriptor();
@@ -182,7 +190,7 @@ extern "C" const uint8_t *tud_descriptor_configuration_cb(uint8_t index) {
 extern "C" const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t lang) {
   const Mode mode = active.load();
   if (mode == Mode::XInput) return usbXinput::stringDescriptor(index, lang);
-  if (mode == Mode::Switch) return usbWired::stringDescriptor(index, lang);
+  if (mode == Mode::Switch || mode == Mode::SwitchDual) return usbWired::stringDescriptor(index, lang);
   static uint16_t buf[32];
   if (index == 0) {
     buf[0] = (TUSB_DESC_STRING << 8) | 4;
@@ -205,8 +213,10 @@ extern "C" const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t lang
   return buf;
 }
 
-extern "C" const uint8_t *tud_hid_descriptor_report_cb(uint8_t) {
+extern "C" const uint8_t *tud_hid_descriptor_report_cb(uint8_t instance) {
+  if (!validHidInstance(instance)) return nullptr;
   switch (active.load()) {
+    case Mode::SwitchDual:
     case Mode::Switch: return usbWired::reportDescriptor();
     case Mode::Switch2: return usbSwitch::reportDescriptor();
     case Mode::Hid: return usbHid::reportDescriptor();
@@ -214,20 +224,22 @@ extern "C" const uint8_t *tud_hid_descriptor_report_cb(uint8_t) {
   }
 }
 
-extern "C" uint16_t tud_hid_get_report_cb(uint8_t, uint8_t id, hid_report_type_t type,
+extern "C" uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t id, hid_report_type_t type,
                                            uint8_t *data, uint16_t length) {
-  if (!attached) return 0;
+  if (!attached || !validHidInstance(instance)) return 0;
   switch (active.load()) {
-    case Mode::Switch: return usbWired::getReport(id, type, data, length);
+    case Mode::SwitchDual:
+    case Mode::Switch: return usbWired::getReport(instance, id, type, data, length);
     case Mode::Switch2: return usbSwitch::getReport(id, type, data, length);
     default: return 0;
   }
 }
 
-extern "C" void tud_hid_set_report_cb(uint8_t, uint8_t id, hid_report_type_t type,
+extern "C" void tud_hid_set_report_cb(uint8_t instance, uint8_t id, hid_report_type_t type,
                                        const uint8_t *data, uint16_t length) {
-  if (!attached || !configured) return;
+  if (!attached || !configured || !validHidInstance(instance)) return;
   switch (active.load()) {
+    case Mode::SwitchDual:
     case Mode::Switch: return usbWired::setReport(id, type, data, length);
     case Mode::Switch2: return usbSwitch::setReport(id, type, data, length);
     case Mode::Hid: return usbHid::setReport(id, type, data, length);

@@ -54,6 +54,10 @@ void handle(const char *data, uint8_t size) {
   const uint8_t slot = command.slot;
   switch (command.op) {
     case 'H': return info();
+    case 'C':
+      // Optional protocol 2 capability query. Keep the original @H shape.
+      USBSerial.printf("\n@C,%u\n", unsigned(tdongle::outputCount));
+      return;
     case 'T': return telemetry(slot);
     case 'V': {
       const Pad &p = gip_pad(slot);

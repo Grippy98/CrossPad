@@ -30,6 +30,11 @@ function parseInfo(fields) {
   }
 }
 
+function parseOutputCount(fields) {
+  if (fields.length !== 2 || !/^[45]$/.test(fields[1])) throw new Error(upgrade)
+  return Number(fields[1])
+}
+
 function parseState(fields, player) {
   const [, id, mask, pair, kind, rssi, battery, rate, buttons] = fields
   if (fields.length !== 15 || id !== String(player)) throw new Error(lost)
@@ -163,6 +168,8 @@ export async function connectUSB(onDisconnect, signal) {
       clearTimeout(timer)
       pending = null
     }
+    // Early protocol 2 builds have four outputs and don't recognize @C.
+    if (command === "@C" && line === "@E,Invalid request") return 4
     if (line.startsWith("@E,")) throw new Error(verified ? line.slice(3) || "CrossPad rejected the command." : upgrade)
     try {
       if (!parse && line !== (boot ? bootReply : command.slice(0, 2) + ",OK")) throw new Error(lost)
@@ -191,6 +198,7 @@ export async function connectUSB(onDisconnect, signal) {
     readLines()
     // This is the only command safe to send to a legacy serial console.
     hello = await request("@H", parseInfo)
+    hello.outputCount = hello.protocol === 1 ? 3 : await request("@C", parseOutputCount)
     signal?.throwIfAborted()
     if (closing) throw new Error(lost)
     verified = true
@@ -200,7 +208,7 @@ export async function connectUSB(onDisconnect, signal) {
     throw error
   }
 
-  const protocol = hello.protocol
+  const { protocol, outputCount } = hello
   return {
     close: () => shutdown(),
     async info() {
@@ -208,7 +216,7 @@ export async function connectUSB(onDisconnect, signal) {
       if (!hello) return request("@H", fields => {
         const profile = parseInfo(fields)
         if (profile.protocol !== protocol) throw new Error(lost)
-        return profile
+        return { ...profile, outputCount }
       })
       const result = hello
       hello = null
@@ -231,7 +239,7 @@ export async function connectUSB(onDisconnect, signal) {
       return request("@M" + encoded)
     },
     async modes(input, output) {
-      const command = "@S" + index(input, 0, protocol === 1 ? 1 : 2) + index(output, 0, protocol === 1 ? 2 : 3)
+      const command = "@S" + index(input, 0, protocol === 1 ? 1 : 2) + index(output, 0, outputCount - 1)
       hello = null
       return request(command, fields => {
         if (fields.length !== 2) throw new Error(lost)

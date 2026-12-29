@@ -10,8 +10,8 @@ cat > "$out/tusb.h" <<'EOF'
 #define CFG_TUD_HID_BUFSIZE 64
 struct tusb_control_request_t;
 enum hid_report_type_t { HID_REPORT_TYPE_INPUT = 1, HID_REPORT_TYPE_OUTPUT = 2 };
-bool tud_hid_ready();
-bool tud_hid_report(uint8_t id, const void *data, uint16_t size);
+bool tud_hid_n_ready(uint8_t instance);
+bool tud_hid_n_report(uint8_t instance, uint8_t id, const void *data, uint16_t size);
 using portMUX_TYPE = int;
 #define portMUX_INITIALIZER_UNLOCKED 0
 #define portENTER_CRITICAL(mux) ((void)(mux))

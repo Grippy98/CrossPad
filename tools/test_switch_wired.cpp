@@ -8,8 +8,9 @@
 using namespace switch_wired;
 using namespace usbWired;
 static Pad pads[MAX_PADS]{};
-static bool ready, accept;
-static Report sent{};
+static bool ready[2], accept[2];
+static Report sent[2];
+static unsigned transfers[2];
 
 const Pad &gip_pad(int slot) {
     assert(slot >= 0 && slot < MAX_PADS);
@@ -21,11 +22,16 @@ PadInput remap_apply(const PadInput &raw) {
     return mapped;
 }
 
-bool tud_hid_ready() { return ready; }
-bool tud_hid_report(uint8_t id, const void *data, uint16_t size) {
-    assert(ready && id == 0 && size == sizeof sent);
-    if (accept) memcpy(&sent, data, size);
-    return accept;
+bool tud_hid_n_ready(uint8_t instance) {
+    assert(instance < hid_slots() && instance < 2);
+    return ready[instance];
+}
+bool tud_hid_n_report(uint8_t instance, uint8_t id, const void *data, uint16_t size) {
+    assert(tud_hid_n_ready(instance) && id == 0 && size == sizeof(Report));
+    if (!accept[instance]) return false;
+    memcpy(&sent[instance], data, size);
+    ++transfers[instance];
+    return true;
 }
 
 static void descriptors() {
@@ -54,6 +60,18 @@ static void descriptors() {
         i += len;
     }
     assert(in == 64 && out == 64);
+
+    dual_begin();
+    const auto *dual = configurationDescriptor();
+    assert(dual[2] == sizeof dualConfig && !dual[3] && dual[4] == 2);
+    assert(!memcmp(dual + 9, cfg + 9, 32)); // Same first interface in both modes.
+    const auto *second = dual + 41;
+    assert(second[2] == 1 && second[20] == 0x04 && second[27] == 0x83);
+    for (int i = 0; i < 32; ++i)
+        if (i != 2 && i != 20 && i != 27) assert(second[i] == cfg[9+i]);
+    assert(reportDescriptor() == desc);
+    hid_begin();
+    assert(configurationDescriptor() == cfg);
 }
 
 static void mappings() {
@@ -88,40 +106,102 @@ static void lifetime() {
     uint8_t bytes[9]{};
     hid_begin();
     assert(hid_slots() == 1 && hid_pad_slot(0) == -1 && hid_pad_slot(1) == -1);
-    assert(getReport(0, HID_REPORT_TYPE_INPUT, bytes, sizeof bytes) == 8);
+    assert(getReport(0, 0, HID_REPORT_TYPE_INPUT, bytes, sizeof bytes) == 8);
     assert(!memcmp(bytes, neutral, 8));
-    assert(!getReport(1, HID_REPORT_TYPE_INPUT, bytes, 8));
-    assert(!getReport(0, HID_REPORT_TYPE_OUTPUT, bytes, 8));
+    assert(!getReport(1, 0, HID_REPORT_TYPE_INPUT, bytes, 8));
+    assert(!getReport(0, 1, HID_REPORT_TYPE_INPUT, bytes, 8));
+    assert(!getReport(0, 0, HID_REPORT_TYPE_OUTPUT, bytes, 8));
     pads[3].stage = PAD_READY;
     pads[3].in.buttons = GIP_BTN_A;
     hid_task();
     assert(hid_pad_slot(0) == 3 && !hid_reports_sent());
     bytes[1] = 0xaa;
-    assert(getReport(0, HID_REPORT_TYPE_INPUT, bytes, 1) == 1);
+    assert(getReport(0, 0, HID_REPORT_TYPE_INPUT, bytes, 1) == 1);
     assert(bytes[0] == 8 && bytes[1] == 0xaa && pads[3].in.buttons == GIP_BTN_A);
     pads[1].stage = PAD_READY;
     pads[1].in.guide = true;
-    ready = true;
+    ready[0] = true;
     hid_task();
     assert(!hid_reports_sent());
-    accept = true;
+    accept[0] = true;
     hid_task();
-    assert(hid_reports_sent() == 1 && sent.buttons == 8 && hid_pad_slot(0) == 3);
+    assert(hid_reports_sent() == 1 && sent[0].buttons == 8 && hid_pad_slot(0) == 3);
     pads[3].stage = PAD_FREE;
     hid_task();
-    assert(hid_pad_slot(0) == 1 && sent.system == 16 && !sent.buttons);
+    assert(hid_pad_slot(0) == 1 && sent[0].system == 16 && !sent[0].buttons);
     pads[1].stage = PAD_ASSOC;
     hid_task();
-    assert(hid_pad_slot(0) == -1 && !memcmp(&sent, neutral, 8));
+    assert(hid_pad_slot(0) == -1 && !memcmp(&sent[0], neutral, 8));
     setReport(0, HID_REPORT_TYPE_OUTPUT, bytes, 8);
     assert(!hid_rumble_msgs());
     hid_begin();
     assert(!hid_reports_sent());
 }
 
+static void dual() {
+    for (auto &pad : pads) pad = {};
+    const Report neutral = input({});
+    transfers[0] = transfers[1] = 0;
+    ready[0] = ready[1] = accept[0] = accept[1] = true;
+    pads[6].stage = PAD_READY;
+    pads[6].in.buttons = GIP_BTN_A;
+    dual_begin();
+    assert(hid_slots() == 2 && hid_pad_slot(0) == 6 && hid_pad_slot(1) == -1);
+    assert(hid_pad_slot(-1) == -1 && hid_pad_slot(2) == -1);
+    hid_task();
+    assert(sent[0].buttons == 8 && !memcmp(&sent[1], &neutral, sizeof neutral));
+    pads[2].stage = PAD_READY;
+    pads[2].nintendo = true;
+    pads[2].in.buttons = GIP_BTN_B;
+    pads[2].in.lx = 32767;
+    hid_task();
+    assert(hid_pad_slot(0) == 6 && hid_pad_slot(1) == 2);
+    assert(sent[0].buttons == 8 && sent[0].lx == 128);
+    assert(sent[1].buttons == 4 && sent[1].lx == 255 && hid_reports_sent() == 4);
+    uint8_t data[9]{};
+    for (int p = 0; p < 2; ++p) {
+        assert(getReport(p, 0, HID_REPORT_TYPE_INPUT, data, sizeof data) == 8);
+        assert(!memcmp(data, &sent[p], sizeof(Report)));
+    }
+    assert(!getReport(2, 0, HID_REPORT_TYPE_INPUT, data, 8));
+    assert(!getReport(1, 1, HID_REPORT_TYPE_INPUT, data, 8));
+
+    // A busy P1 and then a rejected P2 transfer must not block their peers.
+    ready[0] = false;
+    pads[2].in.buttons = GIP_BTN_A;
+    hid_task();
+    assert(transfers[0] == 2 && transfers[1] == 3 && sent[1].buttons == 8);
+    ready[0] = true;
+    accept[1] = false;
+    pads[6].stage = PAD_FREE;
+    hid_task();
+    assert(hid_pad_slot(0) == -1 && hid_pad_slot(1) == 2);
+    assert(!memcmp(&sent[0], &neutral, sizeof neutral));
+    assert(transfers[0] == 3 && transfers[1] == 3 && hid_reports_sent() == 6);
+
+    accept[1] = true;
+    pads[7].stage = PAD_READY;
+    pads[7].in.guide = true;
+    hid_task();
+    pads[0].stage = PAD_READY; // Wait for a vacancy even with a lower radio slot.
+    pads[0].in.rt = 900;
+    hid_task();
+    assert(hid_pad_slot(0) == 7 && hid_pad_slot(1) == 2);
+    pads[2].stage = PAD_FREE;
+    hid_task();
+    assert(hid_pad_slot(0) == 7 && hid_pad_slot(1) == 0);
+    assert(sent[0].system == 16 && sent[1].buttons == 0x80);
+    hid_begin();
+    assert(hid_slots() == 1 && hid_pad_slot(0) == 0 && hid_pad_slot(1) == -1);
+    assert(!getReport(1, 0, HID_REPORT_TYPE_INPUT, data, 8));
+    dual_begin();
+    assert(hid_pad_slot(0) == 0 && hid_pad_slot(1) == 7 && !hid_reports_sent());
+}
+
 int main() {
     descriptors();
     mappings();
     lifetime();
-    puts("Passed Switch wired descriptors, controls, remapping, USB polling and player handoff");
+    dual();
+    puts("Passed Switch wired and Dual descriptors, remapping, independent transfers and player handoff");
 }

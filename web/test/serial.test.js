@@ -63,7 +63,7 @@ test("opens from the click, recognizes fragmented serial lines and decodes the f
   assert.deepEqual(port.options, { baudRate: 115200 })
   const info = await client.info()
   assert.deepEqual(info, {
-    protocol: 1, version: "0.2.0-beta.1", input: 1, ble: true, xbox: 2, nintendo: 0, slots: 4,
+    protocol: 1, version: "0.2.0-beta.1", outputCount: 3, input: 1, ble: true, xbox: 2, nintendo: 0, slots: 4,
     map: Array.from({ length: 16 }, (_, i) => i),
   })
   assert.deepEqual(await client.info(), info)
@@ -107,6 +107,7 @@ test("live HID input changes refresh the profile and keep polling on the same po
   let input = 1
   const port = mockPort(t, (command, p) => {
     if (command === "@H\n") p.rx(hello2(input))
+    else if (command === "@C\n") p.rx("@C,5\n")
     else if (command === "@T1\n") p.rx(state)
     else {
       input = Number(command[2])
@@ -120,12 +121,13 @@ test("live HID input changes refresh the profile and keep polling on the same po
     assert.equal(await client.modes(selection, 0), "live")
     const profile = await client.info()
     assert.equal(profile.protocol, 2)
+    assert.equal(profile.outputCount, 5)
     assert.equal(profile.input, selection)
     assert.equal(profile.ble, selection !== 0)
     assert.equal((await client.poll(1)).mask, 5)
     assert.equal(port.closed, 0)
   }
-  assert.deepEqual(port.writes, ["@H\n", "@S20\n", "@H\n", "@T1\n", "@S00\n", "@H\n", "@T1\n", "@S10\n", "@H\n", "@T1\n"])
+  assert.deepEqual(port.writes, ["@H\n", "@C\n", "@S20\n", "@H\n", "@T1\n", "@S00\n", "@H\n", "@T1\n", "@S10\n", "@H\n", "@T1\n"])
   await client.close()
   checkClosed(port)
 })
@@ -140,21 +142,48 @@ for (const output of [0, 1, 2]) {
   })
 }
 
-for (const output of [1, 2, 3]) {
-  test(`protocol 2 accepts BLE only with USB output ${output} and closes on @S,OK`, async t => {
-    const port = mockPort(t, (command, p) => p.rx(command === "@H\n" ? hello2(2) : "@S,OK\n"))
+for (const [reply, count, output] of [
+  ["@E,Invalid request", 4, 1], ["@E,Invalid request", 4, 2], ["@E,Invalid request", 4, 3],
+  ["@C,4", 4, 3], ["@C,5", 5, 4],
+]) {
+  test(`protocol 2 checks ${reply} once before switching to USB output ${output}`, async t => {
+    const port = mockPort(t, (command, p) => {
+      if (command === "@H\n") p.rx(hello2(2))
+      else if (command === "@C\n") p.rx(reply + "\r\n")
+      else p.rx("@S,OK\n")
+    })
     const client = await connectUSB(assert.fail)
-    assert.equal((await client.info()).input, 2)
-    await assert.rejects(client.modes(3, output), RangeError)
-    await assert.rejects(client.modes(2, 4), RangeError)
+    assert.equal((await client.info()).outputCount, count)
+    assert.equal((await client.info()).outputCount, count)
+    await assert.rejects(client.modes(3, 0), RangeError)
+    await assert.rejects(client.modes(2, count), RangeError)
     assert.equal(await client.modes(2, output), "restart")
-    assert.deepEqual(port.writes, ["@H\n", `@S2${output}\n`])
+    assert.deepEqual(port.writes, ["@H\n", "@C\n", "@H\n", `@S2${output}\n`])
+    checkClosed(port)
+  })
+}
+
+for (const reply of ["@E,Busy", "@E,Invalid request!", "@C,5,extra", "@C,0", "@C,6", "@C,five", "timeout"]) {
+  test(`protocol 2 cannot infer output support from ${reply}`, async t => {
+    if (reply === "timeout") t.mock.timers.enable({ apis: ["setTimeout"] })
+    const port = mockPort(t, (command, p) => p.rx(command === "@H\n" ? hello2(1) : reply + "\n"))
+    const failure = assert.rejects(connectUSB(assert.fail), /firmware/)
+    if (reply === "timeout") {
+      await turn()
+      t.mock.timers.tick(3000)
+    }
+    await failure
+    assert.deepEqual(port.writes, ["@H\n", "@C\n"])
     checkClosed(port)
   })
 }
 
 test("a rejected BLE mode change keeps the existing connection and input", async t => {
-  const port = mockPort(t, (command, p) => p.rx(command === "@H\n" ? hello2(0) : "@E,Bluetooth unavailable\n"))
+  const port = mockPort(t, (command, p) => {
+    if (command === "@H\n") p.rx(hello2(0))
+    else if (command === "@C\n") p.rx("@E,Invalid request\n")
+    else p.rx("@E,Bluetooth unavailable\n")
+  })
   const client = await connectUSB(assert.fail)
   await assert.rejects(client.modes(2, 0), /Bluetooth unavailable/)
   assert.equal((await client.info()).input, 0)

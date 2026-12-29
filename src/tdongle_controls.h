@@ -21,14 +21,15 @@ inline const char *inputName(Input input) {
   }
 }
 
-enum class Mode : uint8_t { Hid, XInput, Switch2, Switch };
-constexpr uint8_t outputCount = static_cast<uint8_t>(Mode::Switch) + 1;
+enum class Mode : uint8_t { Hid, XInput, Switch2, Switch, SwitchDual };
+constexpr uint8_t outputCount = static_cast<uint8_t>(Mode::SwitchDual) + 1;
 
 inline Mode nextMode(Mode mode) {
   switch (mode) {
     case Mode::Hid:    return Mode::XInput;
     case Mode::XInput: return Mode::Switch2;
     case Mode::Switch2: return Mode::Switch;
+    case Mode::Switch: return Mode::SwitchDual;
     default:           return Mode::Hid;
   }
 }
@@ -38,6 +39,7 @@ inline const char *modeName(Mode mode) {
     case Mode::Hid:    return "USB HID";
     case Mode::XInput: return "XINPUT";
     case Mode::Switch2: return "SWITCH 2 PRO";
+    case Mode::SwitchDual: return "SWITCH DUAL";
     default:           return "SWITCH";
   }
 }

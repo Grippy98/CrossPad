@@ -20,10 +20,13 @@ static Action gesture(Controls &c, uint32_t start, uint32_t length, bool wake = 
 static void usbTransitions() {
   using Step = UsbChange::Step;
   // Upgrade from a three-slot installation. The first selection in NVS
-  // takes priority over the old boot slot, including original Switch.
+  // takes priority over the old boot slot, including both wired Switch modes.
+  assert(outputCount == 5);
   for (Mode fallback : {Mode::Hid, Mode::XInput, Mode::Switch2}) {
     assert(savedMode(0xff, fallback) == fallback);
     assert(savedMode(outputCount, fallback) == fallback);
+    assert(savedMode(3, fallback) == Mode::Switch);
+    assert(savedMode(4, fallback) == Mode::SwitchDual);
     for (uint8_t i = 0; i < outputCount; ++i)
       assert(savedMode(i, fallback) == static_cast<Mode>(i));
   }
@@ -41,10 +44,13 @@ static void usbTransitions() {
     assert(usb.poll(now + 449) == Step::Idle);
     assert(usb.poll(now + 450) == Step::Attach && usb.target == Mode::Switch);
     assert(!usb.busy() && usb.poll(now + 451) == Step::Idle);
-    usb.request(Mode::Hid, now + 460, false);
+    usb.request(nextMode(usb.target), now + 460, false);
     assert(usb.poll(now + 460) == Step::Detach);
+    assert(usb.target == Mode::SwitchDual);
+    usb.request(nextMode(usb.target), now + 500, false);
     assert(usb.poll(now + 759) == Step::Idle);
     assert(usb.poll(now + 760) == Step::Attach && !usb.busy());
+    assert(usb.target == Mode::Hid);
   }
 }
 
@@ -52,7 +58,8 @@ static void controls() {
   assert(nextMode(Mode::Hid) == Mode::XInput);
   assert(nextMode(Mode::XInput) == Mode::Switch2);
   assert(nextMode(Mode::Switch2) == Mode::Switch);
-  assert(nextMode(Mode::Switch) == Mode::Hid);
+  assert(nextMode(Mode::Switch) == Mode::SwitchDual);
+  assert(nextMode(Mode::SwitchDual) == Mode::Hid);
   Controls c;
   c.update(29999, false);
   assert(c.awake());
@@ -141,6 +148,10 @@ static void display() {
   // An unknown signal is a dash, never maximum bars.
   assert(f.getPixel(128, 35) == f.getPixel(0, 35));
   assert(f.getPixel(128, 51) != f.getPixel(0, 51));
+  s.mode = Mode::SwitchDual;
+  s.rows[1].player = 2;
+  f.render(s);
+  assert(f.shows("SWITCH DUAL") && f.shows("P1") && f.shows("P2"));
   s.input = Input::Ble;
   f.render(s);
   assert(f.shows("BLE ONLY") && f.shows("2 PADS") && !f.shows("CH 11"));
@@ -198,10 +209,11 @@ static void display() {
     assert(f.destination == inputName(input));
   }
   s.state = DisplayState::Switching;
-  for (Mode mode : {Mode::Hid, Mode::XInput, Mode::Switch2}) {
+  for (Mode mode : {Mode::Hid, Mode::XInput, Mode::Switch2, Mode::Switch, Mode::SwitchDual}) {
     s.mode = mode;
     f.render(s);
     assert(f.destination == modeName(mode));
+    if (mode == Mode::SwitchDual) assert(f.destination == "SWITCH DUAL");
   }
   s.state = DisplayState::Error;
   f.render(s);

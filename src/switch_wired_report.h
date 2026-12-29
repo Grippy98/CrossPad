@@ -8,7 +8,7 @@
 #include "gip.h"
 
 namespace switch_wired {
-// Pokkén-style USB HID, one pad, no report ID.
+// Pokkén-style USB HID, one unnumbered report per interface.
 constexpr uint8_t device[] = {
     18, 1, 0, 2, 0, 0, 0, 64, 0x0d, 0x0f, 0x92, 0, 0, 1, 1, 2, 0, 1
 };
@@ -23,19 +23,34 @@ constexpr uint8_t hid[] = {
     0x06, 0, 0xff, 0x09, 0x20, 0x95, 1, 0x81, 2, // vendor byte
     0x0a, 0x21, 0x26, 0x95, 8, 0x91, 2, 0xc0 // eight-byte OUT report
 };
-constexpr uint8_t config[] = {
-    9, 2, 41, 0, 1, 1, 0, 0x80, 250,
-    9, 4, 0, 0, 2, 3, 0, 0, 0,
-    9, 0x21, 0x11, 1, 0, 1, 0x22, sizeof hid, 0,
-    7, 5, 0x02, 3, 64, 0, 1,
-    7, 5, 0x81, 3, 64, 0, 1
+struct Interface {
+    uint8_t descriptor[9], report[9], out[7], in[7];
 };
+constexpr Interface gamepad(uint8_t number, uint8_t out, uint8_t in) {
+    return {{9, 4, number, 0, 2, 3, 0, 0, 0},
+            {9, 0x21, 0x11, 1, 0, 1, 0x22, sizeof hid, 0},
+            {7, 5, out, 3, 64, 0, 1},
+            {7, 5, in, 3, 64, 0, 1}};
+}
+template<int N> struct Configuration {
+    uint8_t header[9];
+    Interface pads[N];
+};
+constexpr Configuration<1> config = {
+    {9, 2, sizeof config, 0, 1, 1, 0, 0x80, 250},
+    {gamepad(0, 0x02, 0x81)}
+};
+constexpr Configuration<2> dualConfig = {
+    {9, 2, sizeof dualConfig, 0, 2, 1, 0, 0x80, 250},
+    {gamepad(0, 0x02, 0x81), gamepad(1, 0x04, 0x83)}
+};
+static_assert(sizeof config == 41 && sizeof dualConfig == 73, "Switch descriptor layout");
 
 // Keep the current player if another pad takes a lower slot.
-inline int selectSlot(int current, const Pad &(*at)(int)) {
+inline int selectSlot(int current, const Pad &(*at)(int), int other = -1) {
     if (current >= 0 && current < MAX_PADS && at(current).stage == PAD_READY) return current;
     for (int i = 0; i < MAX_PADS; ++i)
-        if (at(i).stage == PAD_READY) return i;
+        if (i != other && at(i).stage == PAD_READY) return i;
     return -1;
 }
 

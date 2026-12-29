@@ -6,7 +6,9 @@
 
 Use firmware **v0.2.0-beta.1 or later** in **USB HID** mode. Choose **Pair controller** from any tab. If disconnected, pick **CrossPad** (`303A:4010`) in the browser. After verifying the device, the app reads the current player list and starts a 60-second pairing window. Hold **Pair** on Xbox or, with Mixed or BLE-only input enabled, hold **SYNC** on a Switch 2 Pro Controller or each Joy-Con 2 separately. Watch for the player number and controller name. **Stop pairing** closes the window early.
 
-Choose **Connect USB** to [test or configure](../T-Dongle-S3.md#web-configurator) without starting pairing. **Device settings** shows the installed version. Only USB HID exposes the configuration port. On development firmware, **BLE only** keeps Switch 2 input active and stops Xbox Wireless. **Switch (wired)** sends one controller to an original Nintendo Switch dock. Original Switch controllers cannot pair with this board. Tap BOOT with the screen lit to cycle back to USB HID.
+Choose **Connect USB** to [test or configure](../T-Dongle-S3.md#web-configurator) without starting pairing. **Device settings** shows the installed version and supported modes. Only USB HID exposes the configuration port. On development firmware, **BLE only** keeps Switch 2 input active and stops Xbox Wireless.
+
+For the original Nintendo Switch, **Switch (wired)** sends one gamepad over USB. **Switch Dual** is an experimental output that presents two wired gamepads. It appears in preview and on firmware that reports support. Switch Dual has not been verified on a console. Original Switch controllers cannot pair wirelessly with this board. Tap BOOT with the screen lit to cycle back to USB HID.
 
 ## Flash firmware
 
@@ -49,11 +51,14 @@ The configurator reads the protocol version from `@H`. Version 1 supports Xbox o
 | Request | Response |
 | --- | --- |
 | `@H` | `@H,protocol,version,input,ble,savedXbox,savedNintendo,slots,map` |
+| `@C` | `@C,outputCount` on protocol 2. A count of 5 includes Switch Dual. |
 | `@T1` | `@T,player,readyMask,pairSeconds,kind,rssi,battery,rate,buttons,lx,ly,rx,ry,lt,rt` for player 1 |
 | `@P1` or `@P0` | `@P,OK` after opening or cancelling pairing |
 | `@V12` | `@V,OK` requests player 1 motor 2 for 550 ms. Motors 0–3 are left grip, right grip, left trigger and right trigger. |
 | `@MABCDEFGHIJKLMNOP` | `@M,OK` after saving the 16 assignments. This example restores defaults. |
-| `@S10` | First digit selects Xbox only (0), Mixed (1) or BLE only (2). Second selects HID (0), XInput (1), Switch 2 Pro (2) or Switch (3). |
+| `@S10` | First digit selects Xbox only (0), Mixed (1) or BLE only (2). Second selects HID (0), XInput (1), Switch 2 Pro (2), Switch (wired) (3) or Switch Dual (4). |
+
+On protocol 2, send `@C` once after the initial `@H` and keep the output count for the connection. Older protocol 2 firmware replies `@E,Invalid request` to `@C`, which means four outputs. Other errors and timeouts fail the connection. Protocol 1 has three outputs and skips `@C`.
 
 With protocol 2 and HID selected, `@S,LIVE` means the change took effect. Keep the port open and request `@H` again. An `@S,OK` response means the client should close the port. Protocol 1 reboots the dongle. Protocol 2 reconnects USB in the selected output mode.
 

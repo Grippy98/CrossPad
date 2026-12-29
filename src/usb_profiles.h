@@ -52,6 +52,7 @@ bool vendorRequest(uint8_t port, uint8_t stage, const tusb_control_request_t *re
 
 namespace usbWired {
 void hid_begin();
+void dual_begin();
 void hid_task();
 int hid_slots();
 int hid_pad_slot(int index);
@@ -61,6 +62,6 @@ const uint8_t *deviceDescriptor();
 const uint16_t *stringDescriptor(uint8_t index, uint16_t lang);
 const uint8_t *configurationDescriptor();
 const uint8_t *reportDescriptor();
-uint16_t getReport(uint8_t id, hid_report_type_t type, uint8_t *data, uint16_t length);
+uint16_t getReport(uint8_t instance, uint8_t id, hid_report_type_t type, uint8_t *data, uint16_t length);
 void setReport(uint8_t id, hid_report_type_t type, const uint8_t *data, uint16_t length);
 }

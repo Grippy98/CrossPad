@@ -2,6 +2,8 @@
 
 CrossPad turns a **LILYGO T-Dongle-S3** into a USB receiver for Xbox One and Xbox Series controllers over Xbox Wireless. Plug it into your computer or console, pair a controller and choose a USB output with the BOOT button.
 
+This branch adds **Switch Dual** for two players on an original Switch dock. [Build and install the development firmware](T-Dongle-S3.md#build-and-test) and tap BOOT until **SWITCH DUAL** appears. The [console test](T-Dongle-S3.md#test-switch-dual) still needs a physical Switch.
+
 ![CrossPad on the T-Dongle-S3 showing waiting, pairing, mixed XInput and Switch 2 Pro screens](docs/tdongle/board-previews.svg)
 
 [USB configurator](https://grippy98.github.io/CrossPad/) · [Firmware releases](https://github.com/Grippy98/CrossPad/releases) · [Board guide](T-Dongle-S3.md)
@@ -22,7 +24,8 @@ The web installer serves [v0.2.0-beta.1](https://github.com/Grippy98/CrossPad/re
 | USB HID | Computers and the web configurator | Up to 8 report IDs |
 | XInput | Windows games | Up to 4 |
 | Switch 2 Pro | Switch 2 dock, experimental | 1 |
-| Switch (wired) | Original Switch dock, experimental, `main` only | 1 |
+| Switch (wired) | Original Switch dock, experimental | 1 |
+| Switch Dual | Original Switch dock, experimental, `dev/switch-dual` | 2 USB interfaces |
 
 On `main`, changing output reconnects USB without rebooting the dongle. A game may need to rediscover the controller. The published firmware restarts on mode changes.
 

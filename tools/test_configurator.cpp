@@ -9,6 +9,8 @@ using configwire::Command;
 static void commands() {
   Command cmd{};
   assert(cmd.parse("H", 1) && cmd.op == 'H');
+  assert(cmd.parse("C", 1) && cmd.op == 'C');
+  assert(tdongle::outputCount == 5);
   for (int input = 0; input <= 2; ++input) {
     const char flag = char('0' + input);
     const char pair[] = {'P', flag};
@@ -35,7 +37,8 @@ static void commands() {
     for (int i = 0; i < 16; ++i) assert(cmd.map[i] == (i + offset) % 17);
   }
   const char *bad[] = {
-      "", "h", "H ", "Hello", "P", "P2", "P01", "S", "S0", "S30", "S14", "S0/", "S111",
+      "", "h", "H ", "Hello", "C0", "C ", "P", "P2", "P01",
+      "S", "S0", "S30", "S05", "S15", "S25", "S29", "S0/", "S111",
       "T", "T0", "T9", "T11", "V", "V1", "V00", "V90", "V1/", "V84", "V100",
       "MABCDEFGHIJKLMNO", "MABCDEFGHIJKLMNOPQ", "M@BCDEFGHIJKLMNOP", "MABCDEFGHIJKLMNOR"
   };
@@ -60,11 +63,14 @@ static void framing() {
   feed("\n@MABCDEFG");
   feed("HIJKLMNOP\n@V83\r\n@T1\n@P0\n@S12\nr");
   assert(accepted == "HMVTPS" && !errors && console == "sr");
+  accepted.clear();
+  feed("@C\n@S04\n@S14\r\n@S24\n");
+  assert(accepted == "CSSS" && !errors && console == "sr");
 
   // No byte in a packet may escape to console handlers, even across reads
   // or after the parser already knows that the packet is invalid.
   const std::string malformed[] = {
-      "@", "@f", "@@H", "@MAB", "@T", "@P1\r\r", "@S10\rf", "@H\t", "@H\x7f",
+      "@", "@f", "@@H", "@C1", "@S25", "@MAB", "@T", "@P1\r\r", "@S10\rf", "@H\t", "@H\x7f",
       std::string("@H\0", 3), std::string("@H\xff", 3), "@BfRvp@H",
       "@M" + std::string(512, 'A') + "fBRvplsw@H"
   };
